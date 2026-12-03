@@ -1,0 +1,73 @@
+# PipelineGuard Hardened CI Template — Flutter / Dart Applications
+#
+# Coverage & Documented Gaps:
+# - Gitleaks (MIT): Scans Dart/Flutter source and config for leaked secrets.
+# - Trivy (Apache 2.0): Scans pubspec.lock for known dependency CVEs, licenses & SBOM.
+# - `dart analyze --format=json`: Static type/linter diagnostics (tagged LINT_ANALYSIS, not SAST).
+# - `dart pub outdated --json`: Dependency freshness check.
+# - GAP: Semgrep CE has no Dart parser; native Android (Kotlin/Java/Gradle) and
+#        iOS (Swift/Xcode signing) runtime mobile security checks are not included.
+
+name: PipelineGuard Flutter/Dart Security Scan
+
+on:
+  pull_request:
+    branches: [main, master]
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: Flutter Static & Dependency Scan (Untrusted Isolation)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository (no persisted credentials)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Flutter SDK
+        uses: subosito/flutter-action@f2c4f6686ca8e8d6e6d0f28410eeef506ed66aff # v2.18.0
+        with:
+          channel: 'stable'
+
+      - name: Create reports directory
+        run: mkdir -p .pipelineguard-reports
+
+      - name: Run Gitleaks (Secret Detection)
+        run: |
+          GITLEAKS_VER="8.24.0"
+          curl -sSLf "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VER}/gitleaks_${GITLEAKS_VER}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
+          curl -sSLf "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VER}/gitleaks_${GITLEAKS_VER}_checksums.txt" -o /tmp/gitleaks_checksums.txt
+          grep "gitleaks_${GITLEAKS_VER}_linux_x64.tar.gz" /tmp/gitleaks_checksums.txt | (cd /tmp && sha256sum -c -)
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          /tmp/gitleaks detect --source . --redact --report-format json --report-path .pipelineguard-reports/gitleaks.json --exit-code 0
+
+      - name: Run Trivy on pubspec.lock & generate CycloneDX SBOM
+        run: |
+          TRIVY_VER="0.58.0"
+          curl -sSLf "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VER}/trivy_${TRIVY_VER}_Linux-64bit.tar.gz" -o /tmp/trivy.tar.gz
+          curl -sSLf "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VER}/trivy_${TRIVY_VER}_checksums.txt" -o /tmp/trivy_checksums.txt
+          grep "trivy_${TRIVY_VER}_Linux-64bit.tar.gz" /tmp/trivy_checksums.txt | (cd /tmp && sha256sum -c -)
+          tar -xzf /tmp/trivy.tar.gz -C /tmp trivy
+          /tmp/trivy fs --scanners vuln,misconfig,license --format json --output .pipelineguard-reports/trivy.json .
+          /tmp/trivy fs --format cyclonedx --output .pipelineguard-reports/sbom.cdx.json .
+
+      - name: Run Dart Analyzer & Pub Outdated (No build_runner / untrusted scripts)
+        run: |
+          flutter pub get --offline || flutter pub get
+          dart analyze --format=json > .pipelineguard-reports/dart-analyze.json || true
+          dart pub outdated --json > .pipelineguard-reports/dart-pub-outdated.json || true
+
+      - name: Upload Flutter scan artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pipelineguard-flutter-reports
+          path: .pipelineguard-reports/*.json
+          retention-days: 7

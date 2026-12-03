@@ -1,0 +1,67 @@
+# PipelineGuard Reference Deployment Gate
+#
+# Verifies:
+# 1. Exact commit SHA + artifact SHA-256 digest match a passing VERIFIED_CI scan.
+# 2. Required production approval has been granted in PipelineGuard.
+# 3. Records deployment outcome (never performs automatic production rollback).
+
+name: PipelineGuard Release & Deployment Gate
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag (e.g. v1.4.0)'
+        required: true
+      artifact_name:
+        description: 'Built artifact filename'
+        required: true
+      artifact_digest:
+        description: 'SHA-256 digest (sha256:...)'
+        required: true
+      environment:
+        description: 'Target environment (STAGING or PRODUCTION)'
+        required: true
+        default: 'PRODUCTION'
+
+permissions:
+  contents: read
+
+jobs:
+  verify-and-record:
+    name: Verify PipelineGuard Release Gate
+    runs-on: ubuntu-24.04
+    environment: ${{ inputs.environment }}
+    steps:
+      - name: Verify commit, artifact digest, and production approval
+        env:
+          PIPELINEGUARD_URL: ${{ vars.PIPELINEGUARD_URL }}
+          PIPELINEGUARD_INGEST_SECRET: ${{ secrets.PIPELINEGUARD_INGEST_SECRET }}
+          REPO_FULL_NAME: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          ARTIFACT_NAME: ${{ inputs.artifact_name }}
+          ARTIFACT_DIGEST: ${{ inputs.artifact_digest }}
+          TARGET_ENV: ${{ inputs.environment }}
+        run: |
+          node - <<'EOF'
+          const crypto = require('node:crypto');
+          const body = JSON.stringify({
+            repositoryFullName: process.env.REPO_FULL_NAME,
+            commitSha: process.env.COMMIT_SHA,
+            releaseTag: process.env.RELEASE_TAG,
+            artifactName: process.env.ARTIFACT_NAME,
+            artifactDigest: process.env.ARTIFACT_DIGEST,
+            deploymentEnvironment: process.env.TARGET_ENV,
+          });
+          const sig = 'sha256=' + crypto.createHmac('sha256', process.env.PIPELINEGUARD_INGEST_SECRET).update(body).digest('hex');
+          fetch(process.env.PIPELINEGUARD_URL + '/api/releases/verify', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-pipelineguard-signature': sig },
+            body,
+          }).then(async (res) => {
+            const text = await res.text();
+            console.log('Gate response:', res.status, text);
+            if (!res.ok) process.exit(1);
+          });
+          EOF

@@ -1,0 +1,899 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_MIGRATION_URL")
+}
+
+// ============================================================================
+// Enums
+// ============================================================================
+
+enum Role {
+  ORG_ADMIN
+  MAINTAINER
+  ANALYST
+  VIEWER
+}
+
+enum Ecosystem {
+  JS_TS
+  FLUTTER_DART
+  MIXED
+}
+
+enum RepoProvider {
+  GITHUB
+  LOCAL_DEMO
+}
+
+enum Provenance {
+  VERIFIED_CI
+  DEMO_IMPORT
+  LOCAL_ISOLATED
+}
+
+enum ScanStatus {
+  QUEUED
+  RUNNING
+  SUCCEEDED
+  FAILED
+  INCOMPLETE
+}
+
+enum PolicyOutcome {
+  PASS
+  FAIL
+  ERROR
+  INCOMPLETE
+  NOT_APPLICABLE
+}
+
+enum ScannerName {
+  GITLEAKS
+  SEMGREP
+  TRIVY
+  DART_ANALYZE
+  DART_PUB
+  CYCLONEDX
+}
+
+enum FindingCategory {
+  SECRET
+  SAST
+  DEPENDENCY_VULN
+  CONTAINER_IAC
+  LICENSE_REVIEW
+  LINT_ANALYSIS
+}
+
+enum Severity {
+  CRITICAL
+  HIGH
+  MEDIUM
+  LOW
+  INFO
+}
+
+enum Confidence {
+  HIGH
+  MEDIUM
+  LOW
+}
+
+enum FindingStatus {
+  OPEN
+  RESOLVED
+  REOPENED
+  ACCEPTED_RISK
+  FALSE_POSITIVE
+}
+
+enum FindingLifecycle {
+  NEW
+  EXISTING
+  RESOLVED
+  REOPENED
+  ACCEPTED_RISK
+  FALSE_POSITIVE
+}
+
+enum LicenseRiskCategory {
+  PERMISSIVE
+  WEAK_COPYLEFT
+  STRONG_COPYLEFT
+  UNKNOWN
+  REVIEW_REQUIRED
+}
+
+enum ExceptionScope {
+  FINDING
+  RULE
+  PATH
+}
+
+enum ExceptionStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  EXPIRED
+  REVOKED
+}
+
+enum PatchApprovalStatus {
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+}
+
+enum PatchTestStatus {
+  PENDING
+  PASSED
+  FAILED
+}
+
+enum GateOutcome {
+  APPROVED
+  BLOCKED
+  PENDING_APPROVAL
+}
+
+enum DeploymentEnvironment {
+  STAGING
+  PRODUCTION
+}
+
+enum DeploymentOutcome {
+  PENDING
+  DEPLOYED
+  BLOCKED
+  ROLLED_BACK_MANUAL
+}
+
+enum JobType {
+  INGEST_REPORT
+  EVALUATE_POLICY
+  PUBLISH_GITHUB_CHECK
+  DISPATCH_NOTIFICATION
+  EXPORT_SENTINEL_DESK
+  RETENTION_SWEEP
+}
+
+enum JobStatus {
+  QUEUED
+  PROCESSING
+  SUCCEEDED
+  FAILED
+  DEAD_LETTER
+}
+
+enum IntegrationType {
+  GITHUB_APP
+  SENTINEL_DESK
+  SLACK_WEBHOOK
+}
+
+enum WebhookStatus {
+  PROCESSED
+  DUPLICATE
+  REJECTED
+}
+
+enum PullRequestState {
+  OPEN
+  CLOSED
+  MERGED
+}
+
+// ============================================================================
+// Authentication (Better Auth + Two-Factor TOTP MFA)
+// ============================================================================
+
+model User {
+  id               String               @id @default(cuid())
+  name             String
+  email            String               @unique
+  emailVerified    Boolean              @default(false)
+  image            String?
+  twoFactorEnabled Boolean              @default(false)
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+
+  sessions         Session[]
+  accounts         Account[]
+  twoFactors       TwoFactor[]
+  orgMemberships   OrganisationMember[]
+  projectMembers   ProjectMember[]
+  assignedFindings Finding[]            @relation("FindingAssignee")
+  comments         FindingComment[]
+  requestedExcs    SecurityException[]  @relation("ExceptionRequester")
+  approvedExcs     SecurityException[]  @relation("ExceptionApprover")
+  createdPolicies  PolicyVersion[]      @relation("PolicyCreator")
+  approvedPolicies PolicyVersion[]      @relation("PolicyApprover")
+  approvedBaselines ApprovedBaseline[]  @relation("BaselineApprover")
+  approvedReleases ReleaseEvidence[]    @relation("ReleaseApprover")
+  proposedPatches  RemediationPatch[]   @relation("PatchProposer")
+  approvedPatches  RemediationPatch[]   @relation("PatchApprover")
+
+  @@map("user")
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  expiresAt DateTime
+  token     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("session")
+}
+
+model Account {
+  id                    String    @id @default(cuid())
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId])
+  @@map("account")
+}
+
+model Verification {
+  id         String    @id @default(cuid())
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@index([identifier])
+  @@map("verification")
+}
+
+model TwoFactor {
+  id          String @id @default(cuid())
+  secret      String
+  backupCodes String
+  userId      String
+  user        User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("twoFactor")
+}
+
+// ============================================================================
+// Multi-Tenant Organisations & Projects
+// ============================================================================
+
+model Organisation {
+  id               String               @id @default(cuid())
+  name             String
+  slug             String               @unique
+  requireAdminMfa  Boolean              @default(true)
+  retentionDays    Int                  @default(90)
+  maxDailyScans    Int                  @default(250)
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+
+  members          OrganisationMember[]
+  projects         Project[]
+  installations    GitHubInstallation[]
+  repositories     RepositoryConnection[]
+  scanRuns         ScanRun[]
+  findings         Finding[]
+  policies         PolicyVersion[]
+  baselines        ApprovedBaseline[]
+  exceptions       SecurityException[]
+  releases         ReleaseEvidence[]
+  integrations     IntegrationConfig[]
+  notifications    NotificationEvent[]
+  jobs             DurableJob[]
+  auditLogs        AuditLog[]
+}
+
+model OrganisationMember {
+  id             String       @id @default(cuid())
+  organisationId String
+  userId         String
+  role           Role         @default(VIEWER)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  organisation   Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organisationId, userId])
+  @@index([userId])
+}
+
+model Project {
+  id             String                 @id @default(cuid())
+  organisationId String
+  name           String
+  slug           String
+  ecosystem      Ecosystem              @default(JS_TS)
+  description    String?
+  defaultBranch  String                 @default("main")
+  isDemo         Boolean                @default(false)
+  createdAt      DateTime               @default(now())
+  updatedAt      DateTime               @updatedAt
+
+  organisation   Organisation           @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  members        ProjectMember[]
+  repositories   RepositoryConnection[]
+  scanRuns       ScanRun[]
+  findings       Finding[]
+  policies       PolicyVersion[]
+  baselines      ApprovedBaseline[]
+  exceptions     SecurityException[]
+  releases       ReleaseEvidence[]
+  notifications  NotificationEvent[]
+
+  @@unique([organisationId, slug])
+  @@index([organisationId, isDemo])
+}
+
+model ProjectMember {
+  id           String   @id @default(cuid())
+  projectId    String
+  userId       String
+  roleOverride Role?
+  createdAt    DateTime @default(now())
+
+  project      Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, userId])
+  @@index([userId])
+}
+
+// ============================================================================
+// GitHub Connections, Webhooks, Commits & Pull Requests
+// ============================================================================
+
+model GitHubInstallation {
+  id             String                 @id @default(cuid())
+  organisationId String
+  installationId String                 @unique
+  accountLogin   String
+  accountType    String
+  status         String                 @default("ACTIVE")
+  createdAt      DateTime               @default(now())
+  updatedAt      DateTime               @updatedAt
+
+  organisation   Organisation           @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  repositories   RepositoryConnection[]
+
+  @@index([organisationId])
+}
+
+model RepositoryConnection {
+  id                 String              @id @default(cuid())
+  organisationId     String
+  projectId          String
+  provider           RepoProvider        @default(GITHUB)
+  fullName           String
+  defaultBranch      String              @default("main")
+  githubRepoId       String?
+  installationRefId  String?
+  webhookVerified    Boolean             @default(false)
+  lastSyncedAt       DateTime?
+  isDemo             Boolean             @default(false)
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+
+  organisation       Organisation        @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  project            Project             @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  installation       GitHubInstallation? @relation(fields: [installationRefId], references: [id], onDelete: SetNull)
+  commits            CommitRecord[]
+  pullRequests       PullRequest[]
+  scanRuns           ScanRun[]
+  findings           Finding[]
+  sboms              SbomSnapshot[]
+  releases           ReleaseEvidence[]
+
+  @@unique([organisationId, fullName])
+  @@index([projectId])
+  @@index([githubRepoId])
+}
+
+model WebhookDelivery {
+  id                 String        @id @default(cuid())
+  deliveryId         String        @unique
+  event              String
+  repositoryFullName String?
+  signatureValid     Boolean
+  status             WebhookStatus
+  payloadHash        String
+  errorMessage       String?
+  receivedAt         DateTime      @default(now())
+  processedAt        DateTime?
+
+  @@index([event, receivedAt])
+}
+
+model CommitRecord {
+  id           String               @id @default(cuid())
+  repositoryId String
+  sha          String
+  branch       String
+  message      String
+  authorName   String
+  authorEmail  String?
+  committedAt  DateTime
+  createdAt    DateTime             @default(now())
+
+  repository   RepositoryConnection @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+
+  @@unique([repositoryId, sha])
+  @@index([repositoryId, committedAt])
+}
+
+model PullRequest {
+  id           String               @id @default(cuid())
+  repositoryId String
+  number       Int
+  title        String
+  state        PullRequestState     @default(OPEN)
+  sourceBranch String
+  targetBranch String
+  headSha      String
+  isFork       Boolean              @default(false)
+  authorLogin  String
+  url          String?
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+
+  repository   RepositoryConnection @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+
+  @@unique([repositoryId, number])
+  @@index([repositoryId, state])
+}
+
+// ============================================================================
+// Scans, Scanner Executions, SBOMs & Findings
+// ============================================================================
+
+model ScanRun {
+  id                String               @id @default(cuid())
+  organisationId    String
+  projectId         String
+  repositoryId      String
+  commitSha         String
+  branch            String
+  pullRequestNumber Int?
+  provenance        Provenance           @default(DEMO_IMPORT)
+  workflowRunId     String?
+  workflowName      String?
+  status            ScanStatus           @default(QUEUED)
+  policyStatus      PolicyOutcome        @default(INCOMPLETE)
+  isDemo            Boolean              @default(false)
+  startedAt         DateTime?
+  completedAt       DateTime?
+  createdAt         DateTime             @default(now())
+
+  organisation      Organisation         @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  project           Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  repository        RepositoryConnection @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  executions        ScannerExecution[]
+  occurrences       FindingOccurrence[]
+  policyEvaluations PolicyEvaluation[]
+  sboms             SbomSnapshot[]
+  releases          ReleaseEvidence[]
+
+  @@index([organisationId, createdAt])
+  @@index([repositoryId, commitSha])
+  @@index([repositoryId, branch, status])
+}
+
+model ScannerExecution {
+  id              String       @id @default(cuid())
+  scanRunId       String
+  scannerName     ScannerName
+  scannerVersion  String
+  rulesetVersion  String?
+  vulnDbVersion   String?
+  scanScope       String
+  targetEcosystem Ecosystem
+  status          ScanStatus
+  findingCount    Int          @default(0)
+  durationMs      Int?
+  errorMessage    String?
+  coverageNote    String?
+  unsupportedNote String?
+  startedAt       DateTime     @default(now())
+  completedAt     DateTime?
+
+  scanRun         ScanRun      @relation(fields: [scanRunId], references: [id], onDelete: Cascade)
+  occurrences     FindingOccurrence[]
+
+  @@index([scanRunId, scannerName])
+}
+
+model SbomSnapshot {
+  id                String                 @id @default(cuid())
+  scanRunId         String
+  repositoryId      String
+  format            String                 @default("CYCLONEDX_JSON")
+  componentCount    Int
+  licenseFlagsCount Int                    @default(0)
+  summaryJson       Json
+  isDemo            Boolean                @default(false)
+  createdAt         DateTime               @default(now())
+
+  scanRun           ScanRun                @relation(fields: [scanRunId], references: [id], onDelete: Cascade)
+  repository        RepositoryConnection   @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  licenseItems      LicenseInventoryItem[]
+
+  @@index([repositoryId, createdAt])
+}
+
+model LicenseInventoryItem {
+  id               String              @id @default(cuid())
+  sbomSnapshotId   String
+  packageName      String
+  packageVersion   String
+  ecosystem        String
+  licenseId        String
+  riskCategory     LicenseRiskCategory
+  flaggedForReview Boolean             @default(false)
+  createdAt        DateTime            @default(now())
+
+  sbomSnapshot     SbomSnapshot        @relation(fields: [sbomSnapshotId], references: [id], onDelete: Cascade)
+
+  @@index([sbomSnapshotId, flaggedForReview])
+}
+
+model Finding {
+  id                  String               @id @default(cuid())
+  organisationId      String
+  projectId           String
+  repositoryId        String
+  fingerprint         String
+  scannerName         ScannerName
+  category            FindingCategory
+  isSecurityFinding   Boolean              @default(true)
+  ruleId              String
+  title               String
+  description         String
+  remediationGuidance String
+  severity            Severity
+  confidence          Confidence           @default(HIGH)
+  filePath            String?
+  lineStart           Int?
+  lineEnd             Int?
+  packageName         String?
+  packageVersion      String?
+  fixedVersion        String?
+  fixAvailable        Boolean              @default(false)
+  exploitabilityRef   String?
+  referencesJson      Json
+  status              FindingStatus        @default(OPEN)
+  lifecycleState      FindingLifecycle     @default(NEW)
+  firstSeenAt         DateTime             @default(now())
+  lastSeenAt          DateTime             @default(now())
+  resolvedAt          DateTime?
+  assigneeId          String?
+  dueDate             DateTime?
+  provenance          Provenance           @default(DEMO_IMPORT)
+  isDemo              Boolean              @default(false)
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+
+  organisation        Organisation         @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  project             Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  repository          RepositoryConnection @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  assignee            User?                @relation("FindingAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  occurrences         FindingOccurrence[]
+  comments            FindingComment[]
+  exceptions          SecurityException[]
+  patches             RemediationPatch[]
+
+  @@unique([repositoryId, fingerprint])
+  @@index([organisationId, status, severity])
+  @@index([projectId, status])
+  @@index([assigneeId])
+}
+
+model FindingOccurrence {
+  id                      String           @id @default(cuid())
+  findingId               String
+  scanRunId               String
+  scannerExecutionId      String
+  commitSha               String
+  pullRequestNumber       Int?
+  filePath                String?
+  lineStart               Int?
+  lineEnd                 Int?
+  packageName             String?
+  packageVersion          String?
+  rawEvidenceRedactedJson Json
+  detectedAt              DateTime         @default(now())
+
+  finding                 Finding          @relation(fields: [findingId], references: [id], onDelete: Cascade)
+  scanRun                 ScanRun          @relation(fields: [scanRunId], references: [id], onDelete: Cascade)
+  scannerExecution        ScannerExecution @relation(fields: [scannerExecutionId], references: [id], onDelete: Cascade)
+
+  @@index([scanRunId])
+  @@index([findingId, detectedAt])
+}
+
+model FindingComment {
+  id        String   @id @default(cuid())
+  findingId String
+  authorId  String
+  body      String
+  createdAt DateTime @default(now())
+
+  finding   Finding  @relation(fields: [findingId], references: [id], onDelete: Cascade)
+  author    User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([findingId, createdAt])
+}
+
+model RemediationPatch {
+  id             String              @id @default(cuid())
+  findingId      String
+  proposedById   String
+  branchName     String
+  diffText       String
+  testStatus     PatchTestStatus     @default(PENDING)
+  approvalStatus PatchApprovalStatus @default(PENDING_REVIEW)
+  approvedById   String?
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+
+  finding        Finding             @relation(fields: [findingId], references: [id], onDelete: Cascade)
+  proposedBy     User                @relation("PatchProposer", fields: [proposedById], references: [id], onDelete: Cascade)
+  approvedBy     User?               @relation("PatchApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+
+  @@index([findingId])
+}
+
+// ============================================================================
+// Policies, Baselines & Expiring Exceptions
+// ============================================================================
+
+model PolicyVersion {
+  id               String             @id @default(cuid())
+  organisationId   String
+  projectId        String?
+  version          Int
+  name             String
+  yamlContent      String
+  parsedConfigJson Json
+  isApproved       Boolean            @default(false)
+  isActive         Boolean            @default(false)
+  createdById      String
+  approvedById     String?
+  approvedAt       DateTime?
+  createdAt        DateTime           @default(now())
+
+  organisation     Organisation       @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  project          Project?           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdBy        User               @relation("PolicyCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  approvedBy       User?              @relation("PolicyApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  evaluations      PolicyEvaluation[]
+
+  @@unique([organisationId, projectId, version])
+  @@index([organisationId, isActive])
+}
+
+model PolicyEvaluation {
+  id                    String        @id @default(cuid())
+  scanRunId             String
+  policyVersionId       String
+  outcome               PolicyOutcome
+  summary               String
+  ruleResultsJson       Json
+  githubCheckPublished  Boolean       @default(false)
+  githubCheckRunId      String?
+  evaluatedAt           DateTime      @default(now())
+
+  scanRun               ScanRun       @relation(fields: [scanRunId], references: [id], onDelete: Cascade)
+  policyVersion         PolicyVersion @relation(fields: [policyVersionId], references: [id], onDelete: Restrict)
+
+  @@index([scanRunId])
+}
+
+model ApprovedBaseline {
+  id               String       @id @default(cuid())
+  organisationId   String
+  projectId        String
+  name             String
+  approvedById     String
+  approvedAt       DateTime     @default(now())
+  fingerprintsJson Json
+  notes            String?
+  isActive         Boolean      @default(true)
+  createdAt        DateTime     @default(now())
+
+  organisation     Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  project          Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  approvedBy       User         @relation("BaselineApprover", fields: [approvedById], references: [id], onDelete: Restrict)
+
+  @@index([projectId, isActive])
+}
+
+model SecurityException {
+  id             String          @id @default(cuid())
+  organisationId String
+  projectId      String
+  findingId      String?
+  ruleId         String?
+  scope          ExceptionScope
+  scopeValue     String
+  reason         String
+  status         ExceptionStatus @default(PENDING)
+  requestedById  String
+  approvedById   String?
+  approvedAt     DateTime?
+  expiresAt      DateTime
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  organisation   Organisation    @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  project        Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  finding        Finding?        @relation(fields: [findingId], references: [id], onDelete: SetNull)
+  requestedBy    User            @relation("ExceptionRequester", fields: [requestedById], references: [id], onDelete: Restrict)
+  approvedBy     User?           @relation("ExceptionApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+
+  @@index([organisationId, status, expiresAt])
+  @@index([projectId, status])
+}
+
+// ============================================================================
+// Release & Deployment Evidence
+// ============================================================================
+
+model ReleaseEvidence {
+  id                    String                @id @default(cuid())
+  organisationId        String
+  projectId             String
+  repositoryId          String
+  releaseTag            String
+  commitSha             String
+  artifactName          String
+  artifactDigest        String
+  provenanceUri         String?
+  requiredScanRunId     String?
+  gateOutcome           GateOutcome           @default(PENDING_APPROVAL)
+  approvedById          String?
+  approvedAt            DateTime?
+  deploymentEnvironment DeploymentEnvironment @default(STAGING)
+  deploymentOutcome     DeploymentOutcome     @default(PENDING)
+  notes                 String?
+  isDemo                Boolean               @default(false)
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
+
+  organisation          Organisation          @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  project               Project               @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  repository            RepositoryConnection  @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  requiredScanRun       ScanRun?              @relation(fields: [requiredScanRunId], references: [id], onDelete: SetNull)
+  approvedBy            User?                 @relation("ReleaseApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+
+  @@unique([repositoryId, releaseTag, artifactDigest])
+  @@index([organisationId, createdAt])
+}
+
+// ============================================================================
+// Operations, Durable Jobs, Integrations, Notifications & Audit
+// ============================================================================
+
+model DurableJob {
+  id             String        @id @default(cuid())
+  organisationId String?
+  type           JobType
+  idempotencyKey String        @unique
+  payloadJson    Json
+  status         JobStatus     @default(QUEUED)
+  attempts       Int           @default(0)
+  maxAttempts    Int           @default(5)
+  runAfter       DateTime      @default(now())
+  lockedAt       DateTime?
+  lockedBy       String?
+  lastError      String?
+  completedAt    DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  organisation   Organisation? @relation(fields: [organisationId], references: [id], onDelete: SetNull)
+
+  @@index([status, runAfter])
+  @@index([organisationId, status])
+}
+
+model WorkerHeartbeat {
+  id              String   @id @default(cuid())
+  workerId        String   @unique
+  status          String   @default("HEALTHY")
+  queueLagCount   Int      @default(0)
+  processedCount  Int      @default(0)
+  failedCount     Int      @default(0)
+  metadataJson    Json
+  lastHeartbeatAt DateTime @default(now())
+}
+
+model IntegrationConfig {
+  id                        String          @id @default(cuid())
+  organisationId            String
+  type                      IntegrationType
+  name                      String
+  isEnabled                 Boolean         @default(false)
+  publicConfigJson          Json
+  encryptedSecretCiphertext String?
+  encryptedSecretIv         String?
+  encryptedSecretTag        String?
+  secretKeyVersion          String?
+  lastVerifiedAt            DateTime?
+  lastError                 String?
+  createdAt                 DateTime        @default(now())
+  updatedAt                 DateTime        @updatedAt
+
+  organisation              Organisation    @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+
+  @@unique([organisationId, type, name])
+  @@index([organisationId, type])
+}
+
+model NotificationEvent {
+  id             String       @id @default(cuid())
+  organisationId String
+  projectId      String?
+  channel        String       @default("IN_APP")
+  severity       Severity     @default(INFO)
+  eventType      String
+  title          String
+  body           String
+  status         String       @default("PENDING")
+  attempts       Int          @default(0)
+  lastError      String?
+  readAt         DateTime?
+  createdAt      DateTime     @default(now())
+
+  organisation   Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  project        Project?     @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+  @@index([organisationId, createdAt])
+}
+
+model AuditLog {
+  id             String        @id @default(cuid())
+  organisationId String?
+  actorUserId    String?
+  actorEmail     String?
+  actorRole      Role?
+  action         String
+  targetType     String
+  targetId       String?
+  ipAddress      String?
+  userAgent      String?
+  metadataJson   Json
+  prevHash       String?
+  entryHash      String
+  createdAt      DateTime      @default(now())
+
+  organisation   Organisation? @relation(fields: [organisationId], references: [id], onDelete: SetNull)
+
+  @@index([organisationId, createdAt])
+  @@index([action, createdAt])
+}
