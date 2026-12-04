@@ -5,11 +5,11 @@ import { verifyHmacSha256Signature } from '@pipelineguard/security';
 import { checkRateLimit } from '@/lib/rate-limit';
 
 /**
- * GitHub App Webhook Endpoint.
- * - Verifies HMAC-SHA256 signature (`X-Hub-Signature-256`) before processing
+ * GitHub App Webhook Endpoint (Store -> Ack -> Async Worker).
+ * - Verifies HMAC-SHA256 signature (`X-Hub-Signature-256`) over the raw body
  * - Deduplicates `X-GitHub-Delivery` IDs against replay attacks
  * - Validates GitHub installation ownership & connected repository
- * - Updates Commits & Pull Requests and queues durable processing (no heavy sync work in handler)
+ * - Persists `WebhookDelivery` (`QUEUED`) and enqueues `PROCESS_GITHUB_WEBHOOK` returning 202 immediately
  */
 export async function POST(req: NextRequest) {
   const rl = checkRateLimit(`gh-webhook:${req.headers.get('x-forwarded-for') ?? 'local'}`, 120, 60_000);
@@ -49,7 +49,6 @@ export async function POST(req: NextRequest) {
     return Response.json({ error: 'Invalid webhook signature' }, { status: 401 });
   }
 
-  // Deduplicate replay deliveries
   const existingDelivery = await prisma.webhookDelivery.findUnique({ where: { deliveryId } });
   if (existingDelivery) {
     return Response.json({ status: 'duplicate_ignored', deliveryId }, { status: 200 });
@@ -67,98 +66,116 @@ export async function POST(req: NextRequest) {
   const installationObj = payload.installation as { id?: number } | undefined;
   const installationIdStr = installationObj?.id ? String(installationObj.id) : null;
 
+  let organisationId: string | null = null;
+  let repositoryId: string | null = null;
+
+  if (repoFullName) {
+    const repo = await prisma.repositoryConnection.findFirst({
+      where: { fullName: repoFullName },
+      include: { installation: true },
+    });
+
+    if (!repo) {
+      await prisma.webhookDelivery.create({
+        data: {
+          deliveryId,
+          event,
+          repositoryFullName: repoFullName,
+          signatureValid: true,
+          status: 'PROCESSED',
+          payloadHash,
+          errorMessage: 'Repository is not connected in PipelineGuard',
+          processedAt: new Date(),
+        },
+      });
+      return Response.json({ status: 'unconnected_repository', repository: repoFullName }, { status: 202 });
+    }
+
+    if (repo.installation && installationIdStr && repo.installation.installationId !== installationIdStr) {
+      await prisma.webhookDelivery.create({
+        data: {
+          deliveryId,
+          event,
+          repositoryFullName: repoFullName,
+          signatureValid: true,
+          status: 'REJECTED',
+          payloadHash,
+          errorMessage: 'Installation ID mismatch for connected repository',
+        },
+      });
+      return Response.json({ error: 'Installation ID mismatch for connected repository' }, { status: 403 });
+    }
+
+    organisationId = repo.organisationId;
+    repositoryId = repo.id;
+  } else if (installationIdStr) {
+    const installation = await prisma.gitHubInstallation.findUnique({
+      where: { installationId: installationIdStr },
+    });
+    if (!installation) {
+      await prisma.webhookDelivery.create({
+        data: {
+          deliveryId,
+          event,
+          signatureValid: true,
+          status: 'PROCESSED',
+          payloadHash,
+          errorMessage: 'Installation not mapped to an organisation',
+          processedAt: new Date(),
+        },
+      });
+      return Response.json({ status: 'unmapped_installation', event }, { status: 202 });
+    }
+    organisationId = installation.organisationId;
+  } else {
+    await prisma.webhookDelivery.create({
+      data: {
+        deliveryId,
+        event,
+        signatureValid: true,
+        status: 'PROCESSED',
+        payloadHash,
+        processedAt: new Date(),
+      },
+    });
+    return Response.json({ status: 'ignored_no_target', event }, { status: 202 });
+  }
+
   await prisma.webhookDelivery.create({
     data: {
       deliveryId,
       event,
       repositoryFullName: repoFullName,
       signatureValid: true,
-      status: 'PROCESSED',
+      status: 'QUEUED',
       payloadHash,
-      processedAt: new Date(),
     },
   });
 
-  if (!repoFullName) {
-    return Response.json({ status: 'ignored_no_repo', event }, { status: 200 });
-  }
-
-  const repo = await prisma.repositoryConnection.findFirst({
-    where: { fullName: repoFullName },
-    include: { installation: true },
+  await prisma.durableJob.create({
+    data: {
+      organisationId,
+      type: 'PROCESS_GITHUB_WEBHOOK',
+      idempotencyKey: `wh:${deliveryId}`,
+      payloadJson: {
+        deliveryId,
+        event,
+        organisationId,
+        repositoryId,
+        repositoryFullName: repoFullName,
+        installationId: installationIdStr,
+        payload,
+      } as Prisma.InputJsonValue,
+    },
   });
 
-  if (!repo) {
-    return Response.json({ status: 'unconnected_repository', repository: repoFullName }, { status: 202 });
-  }
-
-  // Validate installation ownership if repository is bound to a specific GitHub installation
-  if (repo.installation && installationIdStr && repo.installation.installationId !== installationIdStr) {
-    return Response.json({ error: 'Installation ID mismatch for connected repository' }, { status: 403 });
-  }
-
-  if (event === 'push' && typeof payload.after === 'string') {
-    const ref = typeof payload.ref === 'string' ? payload.ref.replace('refs/heads/', '') : repo.defaultBranch;
-    const headCommit = payload.head_commit as
-      | { message?: string; timestamp?: string; author?: { name?: string; email?: string } }
-      | undefined;
-
-    await prisma.commitRecord.upsert({
-      where: { repositoryId_sha: { repositoryId: repo.id, sha: payload.after } },
-      create: {
-        repositoryId: repo.id,
-        sha: payload.after,
-        branch: ref,
-        message: headCommit?.message ?? 'Push event',
-        authorName: headCommit?.author?.name ?? 'GitHub User',
-        authorEmail: headCommit?.author?.email ?? null,
-        committedAt: headCommit?.timestamp ? new Date(headCommit.timestamp) : new Date(),
-      },
-      update: {},
-    });
-  } else if (event === 'pull_request' && payload.pull_request && typeof payload.pull_request === 'object') {
-    const pr = payload.pull_request as {
-      number?: number;
-      title?: string;
-      state?: string;
-      merged?: boolean;
-      html_url?: string;
-      user?: { login?: string };
-      head?: { ref?: string; sha?: string; repo?: { fork?: boolean } };
-      base?: { ref?: string };
-    };
-    if (typeof pr.number === 'number' && pr.head?.sha) {
-      const state = pr.merged ? 'MERGED' : pr.state === 'closed' ? 'CLOSED' : 'OPEN';
-      await prisma.pullRequest.upsert({
-        where: { repositoryId_number: { repositoryId: repo.id, number: pr.number } },
-        create: {
-          repositoryId: repo.id,
-          number: pr.number,
-          title: pr.title ?? `PR #${pr.number}`,
-          state,
-          sourceBranch: pr.head.ref ?? 'unknown',
-          targetBranch: pr.base?.ref ?? repo.defaultBranch,
-          headSha: pr.head.sha,
-          isFork: Boolean(pr.head.repo?.fork),
-          authorLogin: pr.user?.login ?? 'unknown',
-          url: pr.html_url ?? null,
-        },
-        update: {
-          title: pr.title ?? `PR #${pr.number}`,
-          state,
-          headSha: pr.head.sha,
-        },
-      });
-    }
-  }
-
   await appendAuditLog({
-    organisationId: repo.organisationId,
-    action: `GITHUB_WEBHOOK_${event.toUpperCase()}`,
-    targetType: 'RepositoryConnection',
-    targetId: repo.id,
+    organisationId,
+    action: `GITHUB_WEBHOOK_QUEUED_${event.toUpperCase()}`,
+    targetType: repositoryId ? 'RepositoryConnection' : 'GitHubInstallation',
+    targetId: repositoryId ?? installationIdStr ?? deliveryId,
     metadata: { deliveryId, repository: repoFullName } as Prisma.InputJsonValue as Record<string, unknown>,
   });
 
-  return Response.json({ status: 'processed', deliveryId, event }, { status: 200 });
+  return Response.json({ status: 'queued', deliveryId, event }, { status: 202 });
 }

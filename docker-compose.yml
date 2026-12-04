@@ -57,5 +57,23 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  scanners:
+    build:
+      context: .
+      dockerfile: Dockerfile.scanners
+    image: pipelineguard-scanners:latest
+    profiles: ["scanners"]
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    cpus: 1.0
+    mem_limit: 1024m
+    tmpfs:
+      - /tmp
+      - /out
+
 volumes:
   pipelineguard_pgdata:

@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { appendAuditLog, prisma, type Prisma } from '@pipelineguard/db';
-import { validateJsonReportStructure } from '@pipelineguard/security';
+import {
+  ReportValidationError,
+  validateJsonReportStructure,
+  validateReportSchemaByFormat,
+} from '@pipelineguard/security';
 import { z } from 'zod';
 import { checkRateLimit } from '@/lib/rate-limit';
 import { authErrorResponse, requireOrgPermission } from '@/lib/rbac';
@@ -17,9 +21,10 @@ const DemoImportSchema = z.object({
     'CYCLONEDX_JSON',
     'DART_ANALYZE_JSON',
     'DART_PUB_OUTDATED_JSON',
+    'ACTIONLINT_JSON',
   ]),
   scannerHint: z
-    .enum(['GITLEAKS', 'SEMGREP', 'TRIVY', 'DART_ANALYZE', 'DART_PUB', 'CYCLONEDX'])
+    .enum(['GITLEAKS', 'SEMGREP', 'TRIVY', 'ZIZMOR', 'ACTIONLINT', 'DART_ANALYZE', 'DART_PUB', 'CYCLONEDX'])
     .optional(),
   reportJson: z.string().min(2).max(5 * 1024 * 1024),
 });
@@ -45,8 +50,17 @@ export async function POST(req: NextRequest) {
 
     const { repositoryId, commitSha, branch, format, scannerHint, reportJson } = parsed.data;
 
-    // Validate JSON structure & nesting depth before queuing
-    const validatedContent = validateJsonReportStructure(reportJson);
+    // Validate JSON structure, nesting depth, and strict format schema before queuing
+    let validatedContent: unknown;
+    try {
+      validatedContent = validateJsonReportStructure(reportJson);
+      validateReportSchemaByFormat(format, validatedContent);
+    } catch (err) {
+      if (err instanceof ReportValidationError) {
+        return Response.json({ error: err.message }, { status: 400 });
+      }
+      throw err;
+    }
 
     const repo = await prisma.repositoryConnection.findFirst({
       where: { id: repositoryId, organisationId: ctx.organisation.id },

@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import { prisma } from '@pipelineguard/db';
 import { hasPermission } from '@pipelineguard/shared';
 import { AppShell } from '@/components/AppShell';
@@ -17,7 +18,7 @@ export default async function ScansPage() {
     );
   }
 
-  const [repositories, scans, sboms] = await Promise.all([
+  const [repositories, scans, sboms, pullRequests] = await Promise.all([
     prisma.repositoryConnection.findMany({
       where: { organisationId: ctx.organisation.id },
       select: { id: true, fullName: true },
@@ -41,6 +42,12 @@ export default async function ScansPage() {
       orderBy: { createdAt: 'desc' },
       take: 5,
     }),
+    prisma.pullRequest.findMany({
+      where: { repository: { organisationId: ctx.organisation.id } },
+      include: { repository: true },
+      orderBy: { updatedAt: 'desc' },
+      take: 15,
+    }),
   ]);
 
   const canImport = hasPermission(ctx.role, 'scan:trigger_demo');
@@ -48,8 +55,8 @@ export default async function ScansPage() {
   return (
     <AppShell
       ctx={ctx}
-      title="Scan Runs & SBOM Inventory"
-      subtitle="Verified CI executions vs. demonstration imports, scanner versions, and license flags."
+      title="Scan Runs, PRs & SBOM Inventory"
+      subtitle="Verified CI executions vs. demonstration imports, scanner versions, pull requests, and licence flags."
     >
       <div className="space-y-8">
         <DemoImportForm repositories={repositories} canImport={canImport} />
@@ -77,13 +84,18 @@ export default async function ScansPage() {
                   {scans.map((scan) => (
                     <tr key={scan.id}>
                       <th scope="row" className="font-medium text-white">
-                        {scan.repository.fullName}
-                        <div className="mt-1">
+                        <Link href={`/scans/${scan.id}`} className="text-sky-300 hover:underline">
+                          {scan.repository.fullName}
+                        </Link>
+                        <div className="mt-1 flex items-center gap-2">
                           <DemoBadge isDemo={scan.isDemo} />
+                          <Link href={`/scans/${scan.id}`} className="text-[11px] font-normal text-slate-400 hover:text-white">
+                            Details →
+                          </Link>
                         </div>
                       </th>
                       <td data-label="Commit / Branch" className="text-xs text-slate-300">
-                        <div>{scan.branch}</div>
+                        <div>{scan.branch}{scan.pullRequestNumber ? ` · PR #${scan.pullRequestNumber}` : ''}</div>
                         <code className="text-slate-400">{scan.commitSha.slice(0, 12)}</code>
                       </td>
                       <td data-label="Provenance">
@@ -98,9 +110,6 @@ export default async function ScansPage() {
                               <span className="font-semibold text-sky-300">{ex.scannerName}</span>{' '}
                               <span className="text-slate-400">v{ex.scannerVersion}</span> ·{' '}
                               <span className="text-slate-200">{ex.status}</span> ({ex.findingCount})
-                              {ex.unsupportedNote && (
-                                <div className="text-[11px] text-amber-300">{ex.unsupportedNote}</div>
-                              )}
                             </div>
                           ))
                         )}
@@ -110,6 +119,58 @@ export default async function ScansPage() {
                       </td>
                       <td data-label="Policy Verdict">
                         <PolicyOutcomeBadge outcome={scan.policyStatus} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        <section>
+          <h2 className="mb-3 text-lg font-semibold text-white">Tracked Pull Requests</h2>
+          {pullRequests.length === 0 ? (
+            <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-6 text-sm text-slate-400">
+              No pull requests recorded yet.
+            </div>
+          ) : (
+            <div className="pg-table-region" tabIndex={0} role="region" aria-label="Tracked pull requests">
+              <table className="pg-table pg-table-responsive">
+                <thead>
+                  <tr>
+                    <th scope="col">Pull Request</th>
+                    <th scope="col">Repository</th>
+                    <th scope="col">Branches / Head SHA</th>
+                    <th scope="col">Fork Isolation</th>
+                    <th scope="col">State</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pullRequests.map((pr) => (
+                    <tr key={pr.id}>
+                      <th scope="row" className="font-medium text-white">
+                        #{pr.number} {pr.title}
+                        <div className="mt-1"><DemoBadge isDemo={pr.repository.isDemo} /></div>
+                      </th>
+                      <td data-label="Repository" className="font-mono text-xs text-slate-300">
+                        {pr.repository.fullName}
+                      </td>
+                      <td data-label="Branches / Head SHA" className="text-xs text-slate-300">
+                        <div>{pr.sourceBranch} → {pr.targetBranch}</div>
+                        <code className="text-slate-400">{pr.headSha.slice(0, 12)}</code>
+                      </td>
+                      <td data-label="Fork Isolation" className="text-xs">
+                        {pr.isFork ? (
+                          <span className="rounded bg-amber-500/20 px-2 py-0.5 text-amber-300">
+                            Fork PR (Secrets Isolated)
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">Internal branch</span>
+                        )}
+                      </td>
+                      <td data-label="State" className="text-xs font-semibold text-sky-300">
+                        {pr.state}
                       </td>
                     </tr>
                   ))}

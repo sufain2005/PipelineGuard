@@ -4,7 +4,7 @@ export function DemoBadge({ isDemo }: { isDemo?: boolean }) {
   if (!isDemo) return null;
   return (
     <span className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-xs font-semibold text-amber-300">
-      DEMO DATA
+      DEMO
     </span>
   );
 }
@@ -52,15 +52,26 @@ export function PolicyOutcomeBadge({ outcome }: { outcome: string }) {
   const styles: Record<string, string> = {
     PASS: 'border-emerald-500/50 bg-emerald-500/20 text-emerald-200',
     FAIL: 'border-rose-500/50 bg-rose-500/20 text-rose-200',
-    ERROR: 'border-red-500/50 bg-red-500/20 text-red-200',
+    ERROR: 'border-purple-500/50 bg-purple-500/25 text-purple-200',
     INCOMPLETE: 'border-amber-500/50 bg-amber-500/20 text-amber-200',
     NOT_APPLICABLE: 'border-slate-500/50 bg-slate-500/20 text-slate-300',
+    NOT_SCANNED: 'border-slate-600 bg-slate-800/80 text-slate-300',
+    UNKNOWN: 'border-slate-600 bg-slate-800/80 text-slate-300',
+  };
+  const labels: Record<string, string> = {
+    PASS: 'PASS',
+    FAIL: 'FAIL',
+    ERROR: 'ERROR',
+    INCOMPLETE: 'INCOMPLETE',
+    NOT_APPLICABLE: 'NOT_APPLICABLE',
+    NOT_SCANNED: 'Not scanned',
+    UNKNOWN: 'Unknown',
   };
   return (
     <span
-      className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-semibold ${styles[outcome] ?? styles.INCOMPLETE}`}
+      className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-semibold ${styles[outcome] ?? styles.UNKNOWN}`}
     >
-      {outcome}
+      {labels[outcome] ?? outcome}
     </span>
   );
 }

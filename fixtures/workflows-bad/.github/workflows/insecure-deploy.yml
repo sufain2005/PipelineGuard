@@ -1,0 +1,30 @@
+# Intentionally insecure workflow fixture for PipelineGuard Stage 3 testing
+name: Insecure PR and Deploy Workflow
+
+on:
+  pull_request_target:
+    branches: [main]
+
+permissions: write-all
+
+jobs:
+  untrusted-pr-check:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout untrusted PR head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Vulnerable script injection + secret exposure
+        env:
+          DEPLOY_SECRET: ${{ secrets.FAKE_DEPLOY_SECRET }}
+        run: |
+          echo "Reviewing PR: ${{ github.event.pull_request.title }}"
+
+  deploy-prod:
+    needs: [untrusted-pr-check]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy without protected environment
+        run: echo "Deploying to production without environment protection"

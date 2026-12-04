@@ -35,6 +35,33 @@ describe('RBAC Permission Matrix', () => {
     expect(resolveEffectiveRole('ORG_ADMIN', 'VIEWER')).toBe('ORG_ADMIN');
     expect(resolveEffectiveRole('VIEWER', 'MAINTAINER')).toBe('MAINTAINER');
   });
+
+  it('enforces all UI-gated server permissions across all 4 roles', () => {
+    const gatedMatrix: Array<[string, Parameters<typeof hasPermission>[1], boolean[]]> = [
+      // [label, permission, [ORG_ADMIN, MAINTAINER, ANALYST, VIEWER]]
+      ['create project/repo', 'project:manage', [true, true, false, false]],
+      ['import demo scan', 'scan:trigger_demo', [true, true, true, false]],
+      ['triage finding', 'finding:triage', [true, true, true, false]],
+      ['approve patch', 'finding:patch_approve', [true, true, false, false]],
+      ['request exception', 'exception:request', [true, true, true, false]],
+      ['approve exception', 'exception:approve', [true, true, false, false]],
+      ['approve policy', 'policy:approve', [true, true, false, false]],
+      ['approve release', 'release:approve', [true, true, false, false]],
+      ['manage integrations/rotate secrets', 'integration:manage', [true, false, false, false]],
+      ['manage members/roles', 'member:manage', [true, false, false, false]],
+      ['manage retention/MFA', 'retention:manage', [true, false, false, false]],
+      ['retry ops jobs', 'ops:retry_job', [true, false, false, false]],
+      ['view audit log', 'audit:view', [true, true, true, false]],
+      ['export audit log', 'audit:export', [true, false, false, false]],
+    ];
+
+    const roles = ['ORG_ADMIN', 'MAINTAINER', 'ANALYST', 'VIEWER'] as const;
+    for (const [, perm, expected] of gatedMatrix) {
+      roles.forEach((role, idx) => {
+        expect(hasPermission(role, perm)).toBe(expected[idx]);
+      });
+    }
+  });
 });
 
 describe('Secret Redaction', () => {

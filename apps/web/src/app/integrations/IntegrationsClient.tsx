@@ -6,15 +6,25 @@ import { useState } from 'react';
 export function IntegrationsClient({
   canManage,
   mfaMissing,
+  repositories = [],
 }: {
   canManage: boolean;
   mfaMissing: boolean;
+  repositories?: Array<{
+    id: string;
+    fullName: string;
+    provider: string;
+    webhookVerified: boolean;
+    installationId: string | null;
+  }>;
 }) {
   const router = useRouter();
   const [type, setType] = useState<'GITHUB_APP' | 'SENTINEL_DESK' | 'SLACK_WEBHOOK'>('GITHUB_APP');
   const [name, setName] = useState('Primary GitHub App');
   const [isEnabled, setIsEnabled] = useState(true);
   const [endpointOrAppId, setEndpointOrAppId] = useState('');
+  const [installationIdInput, setInstallationIdInput] = useState('');
+  const [selectedRepoId, setSelectedRepoId] = useState(repositories[0]?.id ?? '');
   const [secretValue, setSecretValue] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
@@ -135,6 +145,62 @@ export function IntegrationsClient({
           Save Encrypted Integration
         </button>
       </div>
+
+      {repositories.length > 0 && (
+        <div className="mt-4 border-t border-slate-800 pt-4">
+          <h3 className="text-sm font-semibold text-white">Verify Per-Repository GitHub App Access</h3>
+          <p className="mt-1 text-xs text-slate-400">
+            Confirms installation access for the selected repository before trusting webhooks or publishing{' '}
+            <code>pipelineguard/gate</code> check runs.
+          </p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-3">
+            <select
+              aria-label="Repository to verify"
+              value={selectedRepoId}
+              onChange={(e) => setSelectedRepoId(e.target.value)}
+              className="min-h-[40px] rounded border border-slate-700 bg-slate-950 px-2.5 text-xs text-white"
+            >
+              {repositories.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.fullName} ({r.webhookVerified ? 'Verified' : 'Unverified'})
+                </option>
+              ))}
+            </select>
+            <input
+              aria-label="GitHub Installation ID"
+              value={installationIdInput}
+              onChange={(e) => setInstallationIdInput(e.target.value)}
+              placeholder="Numeric Installation ID (optional)"
+              className="min-h-[40px] rounded border border-slate-700 bg-slate-950 px-2.5 text-xs text-white"
+            />
+            <button
+              type="button"
+              onClick={async () => {
+                setError(null);
+                setMsg(null);
+                const res = await fetch('/api/integrations/github/verify', {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({
+                    repositoryId: selectedRepoId,
+                    installationId: installationIdInput.trim() || undefined,
+                  }),
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                  setError(data.error || 'Repository verification failed.');
+                  return;
+                }
+                setMsg(`Verified GitHub App access for ${data.repository.fullName}.`);
+                router.refresh();
+              }}
+              className="min-h-[40px] rounded-lg border border-sky-500/50 bg-sky-950/60 px-3 text-xs font-semibold text-sky-200 hover:bg-sky-900/60"
+            >
+              Verify GitHub App &amp; Repo Access
+            </button>
+          </div>
+        </div>
+      )}
     </form>
   );
 }

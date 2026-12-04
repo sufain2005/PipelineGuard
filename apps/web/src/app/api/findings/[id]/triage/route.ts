@@ -30,7 +30,26 @@ export async function PATCH(
       return Response.json({ error: 'Finding not found in active organisation.' }, { status: 404 });
     }
 
-    const { status, assigneeId, dueDate, comment } = parsed.data;
+    const { status, assigneeId, dueDate, comment, suppressionReason, suppressionExpiresAt } = parsed.data;
+
+    const isSuppression = status === 'ACCEPTED_RISK' || status === 'FALSE_POSITIVE';
+    if (isSuppression) {
+      await requireOrgPermission('exception:approve');
+    }
+
+    const effectiveReason = (suppressionReason ?? comment ?? '').trim();
+    const expiryDate = suppressionExpiresAt ? new Date(suppressionExpiresAt) : null;
+    if (isSuppression) {
+      if (effectiveReason.length < 10 || !expiryDate || Number.isNaN(expiryDate.getTime()) || expiryDate.getTime() <= Date.now()) {
+        return Response.json(
+          {
+            error:
+              'Suppressions (ACCEPTED_RISK / FALSE_POSITIVE) require a written reason (at least 10 characters) and a future expiry date.',
+          },
+          { status: 400 },
+        );
+      }
+    }
 
     if (assigneeId) {
       const member = await prisma.organisationMember.findUnique({
@@ -41,8 +60,9 @@ export async function PATCH(
       }
     }
 
-    const lifecycleMap: Record<string, 'OPEN' | 'RESOLVED' | 'REOPENED' | 'ACCEPTED_RISK' | 'FALSE_POSITIVE'> = {
+    const lifecycleMap: Record<string, 'OPEN' | 'IN_PROGRESS' | 'RESOLVED' | 'REOPENED' | 'ACCEPTED_RISK' | 'FALSE_POSITIVE'> = {
       OPEN: 'OPEN',
+      IN_PROGRESS: 'IN_PROGRESS',
       RESOLVED: 'RESOLVED',
       REOPENED: 'REOPENED',
       ACCEPTED_RISK: 'ACCEPTED_RISK',
@@ -67,6 +87,8 @@ export async function PATCH(
                           ? 'REOPENED'
                           : 'EXISTING',
                 resolvedAt: status === 'RESOLVED' ? new Date() : null,
+                suppressionReason: isSuppression ? effectiveReason : null,
+                suppressionExpiresAt: isSuppression ? expiryDate : null,
               }
             : {}),
           ...(assigneeId !== undefined ? { assigneeId } : {}),
@@ -74,12 +96,32 @@ export async function PATCH(
         },
       });
 
-      if (comment) {
+      if (isSuppression && expiryDate) {
+        await tx.securityException.create({
+          data: {
+            organisationId: ctx.organisation.id,
+            projectId: finding.projectId,
+            findingId: finding.id,
+            ruleId: finding.ruleId,
+            scope: 'FINDING',
+            scopeValue: finding.id,
+            reason: effectiveReason,
+            status: 'APPROVED',
+            requestedById: ctx.user.id,
+            approvedById: ctx.user.id,
+            approvedAt: new Date(),
+            expiresAt: expiryDate,
+          },
+        });
+      }
+
+      const commentBody = comment || (isSuppression ? `Suppressed (${status}): ${effectiveReason}` : '');
+      if (commentBody) {
         await tx.findingComment.create({
           data: {
             findingId: finding.id,
             authorId: ctx.user.id,
-            body: comment,
+            body: commentBody,
           },
         });
       }
@@ -93,7 +135,12 @@ export async function PATCH(
           action: 'FINDING_TRIAGED',
           targetType: 'Finding',
           targetId: finding.id,
-          metadata: { status: status ?? finding.status, assigneeId, hasComment: Boolean(comment) },
+          metadata: {
+            status: status ?? finding.status,
+            assigneeId,
+            hasComment: Boolean(commentBody),
+            suppressionExpiresAt: isSuppression ? expiryDate?.toISOString() : undefined,
+          },
         },
         tx,
       );

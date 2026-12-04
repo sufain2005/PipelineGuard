@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { checkRateLimit } from '../lib/rate-limit.js';
+import { validateCsrfOrigin } from '../lib/request-security.js';
 import { buildReviewablePatchSuggestion, verifyHmacSha256Signature, signHmacSha256 } from '@pipelineguard/security';
 
 describe('Web Security Helpers', () => {
@@ -31,5 +32,50 @@ describe('Web Security Helpers', () => {
     expect(patch.branchName).toBe('pipelineguard/fix-finding_123');
     expect(patch.diffText).toContain('+"ws": "^8.17.1"'.replace('+"', '+    "'));
     expect(patch.safetyNotice).toContain('human review');
+
+    const pipelinePatch = buildReviewablePatchSuggestion('finding_gha', {
+      category: 'PIPELINE',
+      filePath: '.github/workflows/deploy.yml',
+      ruleId: 'zizmor/unpinned-uses',
+    });
+    expect(pipelinePatch.diffText).toContain('40-char commit SHA');
+  });
+
+  it('enforces CSRF Origin and Sec-Fetch-Site checks on mutating browser API routes while allowing machine HMAC endpoints', () => {
+    expect(
+      validateCsrfOrigin({
+        method: 'POST',
+        pathname: '/api/policies',
+        originHeader: 'http://localhost:3000',
+        refererHeader: null,
+        hostHeader: 'localhost:3000',
+        secFetchSite: 'same-origin',
+        hasMachineAuthHeader: false,
+      }).allowed,
+    ).toBe(true);
+
+    expect(
+      validateCsrfOrigin({
+        method: 'POST',
+        pathname: '/api/policies',
+        originHeader: 'https://evil.example.com',
+        refererHeader: null,
+        hostHeader: 'localhost:3000',
+        secFetchSite: 'cross-site',
+        hasMachineAuthHeader: false,
+      }).allowed,
+    ).toBe(false);
+
+    expect(
+      validateCsrfOrigin({
+        method: 'POST',
+        pathname: '/api/webhooks/github',
+        originHeader: null,
+        refererHeader: null,
+        hostHeader: 'localhost:3000',
+        secFetchSite: null,
+        hasMachineAuthHeader: true,
+      }).allowed,
+    ).toBe(true);
   });
 });

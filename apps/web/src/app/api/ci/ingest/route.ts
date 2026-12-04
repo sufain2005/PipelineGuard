@@ -1,6 +1,10 @@
 import { NextRequest } from 'next/server';
 import { appendAuditLog, prisma, type Prisma } from '@pipelineguard/db';
-import { validateJsonReportStructure, verifyHmacSha256Signature } from '@pipelineguard/security';
+import {
+  validateJsonReportStructure,
+  verifyGitHubOidcToken,
+  verifyHmacSha256Signature,
+} from '@pipelineguard/security';
 import { z } from 'zod';
 import { checkRateLimit } from '@/lib/rate-limit';
 
@@ -21,9 +25,10 @@ const VerifiedCiIngestSchema = z.object({
           'CYCLONEDX_JSON',
           'DART_ANALYZE_JSON',
           'DART_PUB_OUTDATED_JSON',
+          'ACTIONLINT_JSON',
         ]),
         scannerHint: z
-          .enum(['GITLEAKS', 'SEMGREP', 'TRIVY', 'DART_ANALYZE', 'DART_PUB', 'CYCLONEDX'])
+          .enum(['GITLEAKS', 'SEMGREP', 'TRIVY', 'ZIZMOR', 'ACTIONLINT', 'DART_ANALYZE', 'DART_PUB', 'CYCLONEDX'])
           .optional(),
         content: z.unknown(),
       }),
@@ -34,8 +39,9 @@ const VerifiedCiIngestSchema = z.object({
 
 /**
  * Trusted CI ingestion endpoint.
- * Requires valid HMAC-SHA256 signature (`X-PipelineGuard-Signature`) using CI_INGEST_HMAC_SECRET.
- * Binds results to verified repository, commit SHA, PR number, and workflowRunId.
+ * Authenticates callers via either:
+ * 1) Signed GitHub Actions OIDC JWT (`Authorization: Bearer <token>` matching repo/sha/runId), OR
+ * 2) Shared HMAC-SHA256 signature (`X-PipelineGuard-Signature`) using CI_INGEST_HMAC_SECRET.
  */
 export async function POST(req: NextRequest) {
   const rl = checkRateLimit(`ci-ingest:${req.headers.get('x-forwarded-for') ?? 'local'}`, 60, 60_000);
@@ -43,15 +49,40 @@ export async function POST(req: NextRequest) {
     return Response.json({ error: 'CI ingestion rate limit exceeded' }, { status: 429 });
   }
 
-  const secret = process.env.CI_INGEST_HMAC_SECRET;
-  if (!secret || secret.startsWith('CHANGE_ME')) {
-    return Response.json({ error: 'CI_INGEST_HMAC_SECRET is not configured on server.' }, { status: 503 });
-  }
-
   const rawBody = await req.text();
-  const sig = req.headers.get('x-pipelineguard-signature');
-  if (!verifyHmacSha256Signature(rawBody, sig, secret)) {
-    return Response.json({ error: 'Invalid or missing X-PipelineGuard-Signature.' }, { status: 401 });
+  const authHeader = req.headers.get('authorization');
+  const hmacSig = req.headers.get('x-pipelineguard-signature');
+  const secret = process.env.CI_INGEST_HMAC_SECRET;
+
+  let authMethod: 'GITHUB_OIDC' | 'HMAC' | null = null;
+  let oidcClaims: Awaited<ReturnType<typeof verifyGitHubOidcToken>> | null = null;
+
+  if (authHeader?.toLowerCase().startsWith('bearer ')) {
+    const token = authHeader.slice(7).trim();
+    const expectedAudience =
+      process.env.GITHUB_OIDC_AUDIENCE || process.env.NEXT_PUBLIC_APP_URL || 'pipelineguard';
+    try {
+      oidcClaims = await verifyGitHubOidcToken(token, expectedAudience);
+      authMethod = 'GITHUB_OIDC';
+    } catch (err) {
+      return Response.json(
+        { error: err instanceof Error ? err.message : 'Invalid GitHub OIDC token' },
+        { status: 401 },
+      );
+    }
+  } else if (hmacSig) {
+    if (!secret || secret.startsWith('CHANGE_ME')) {
+      return Response.json({ error: 'CI_INGEST_HMAC_SECRET is not configured on server.' }, { status: 503 });
+    }
+    if (!verifyHmacSha256Signature(rawBody, hmacSig, secret)) {
+      return Response.json({ error: 'Invalid X-PipelineGuard-Signature.' }, { status: 401 });
+    }
+    authMethod = 'HMAC';
+  } else {
+    return Response.json(
+      { error: 'Missing Authorization Bearer OIDC token or X-PipelineGuard-Signature.' },
+      { status: 401 },
+    );
   }
 
   let bodyJson: unknown;
@@ -70,6 +101,21 @@ export async function POST(req: NextRequest) {
   }
 
   const data = parsed.data;
+
+  // Bind verified OIDC identity strictly to payload fields so one repo cannot spoof another
+  if (authMethod === 'GITHUB_OIDC' && oidcClaims) {
+    if (
+      oidcClaims.repository.toLowerCase() !== data.repositoryFullName.toLowerCase() ||
+      oidcClaims.sha.toLowerCase() !== data.commitSha.toLowerCase() ||
+      oidcClaims.runId !== data.workflowRunId
+    ) {
+      return Response.json(
+        { error: 'OIDC token claims (repository, sha, run_id) do not match ingested payload.' },
+        { status: 403 },
+      );
+    }
+  }
+
   const repo = await prisma.repositoryConnection.findFirst({
     where: { fullName: data.repositoryFullName },
     include: { organisation: true },
@@ -82,7 +128,6 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // Quota & backpressure protection
   const since24h = new Date(Date.now() - 86_400_000);
   const dailyCount = await prisma.scanRun.count({
     where: { organisationId: repo.organisationId, createdAt: { gte: since24h } },
@@ -145,8 +190,9 @@ export async function POST(req: NextRequest) {
       repository: repo.fullName,
       commitSha: data.commitSha,
       workflowRunId: data.workflowRunId,
+      authMethod,
     },
   });
 
-  return Response.json({ scanRunId: scanRun.id, provenance: 'VERIFIED_CI', status: 'QUEUED' }, { status: 202 });
+  return Response.json({ status: 'queued', scanRunId: scanRun.id, authMethod }, { status: 202 });
 }

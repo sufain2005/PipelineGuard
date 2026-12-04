@@ -3,7 +3,7 @@ import { hostname } from 'node:os';
 import { resolve } from 'node:path';
 import { prisma } from '@pipelineguard/db';
 import { logSafe } from '@pipelineguard/shared';
-import { processSingleDurableJob } from './processor.js';
+import { processSingleDurableJob, recoverStaleProcessingJobs } from './processor.js';
 
 for (const candidate of [resolve(process.cwd(), '.env'), resolve(process.cwd(), '../../.env')]) {
   if (existsSync(candidate)) {
@@ -53,10 +53,12 @@ async function writeHeartbeat() {
 
 async function runLoop() {
   logSafe('info', 'PipelineGuard durable worker started', { workerId, pollIntervalMs });
+  await recoverStaleProcessingJobs();
   await writeHeartbeat();
 
   const hbTimer = setInterval(() => {
     void writeHeartbeat();
+    void recoverStaleProcessingJobs();
   }, heartbeatIntervalMs);
 
   while (running) {

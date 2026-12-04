@@ -1,0 +1,10 @@
+{
+  "name": "pipelineguard-js-ts-fixture",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Controlled vulnerable JS/TS fixture repo for PipelineGuard Stage 2 verification (fake test data only)",
+  "dependencies": {
+    "lodash": "4.17.20",
+    "minimist": "1.2.5"
+  }
+}

@@ -25,3 +25,16 @@ jobs:
       - run: npm run typecheck
       - run: npm run test
       - run: npm run build
+      - name: Validate Prisma schema & migrations
+        run: |
+          npx prisma validate --schema=packages/db/prisma/schema.prisma
+          node -e "const fs=require('fs'), p='packages/db/prisma/migrations'; for(const d of fs.readdirSync(p,{withFileTypes:true}).filter(x=>x.isDirectory())){ const sql=fs.readFileSync(p+'/'+d.name+'/migration.sql'); if(sql.includes(0)) throw new Error('Invalid null bytes in '+d.name); }"
+      - name: Self-audit CI workflows with zizmor & actionlint
+        run: |
+          curl -sSLf "https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz" -o /tmp/zizmor.tar.gz
+          tar -xzf /tmp/zizmor.tar.gz -C /tmp zizmor
+          /tmp/zizmor --offline .github/workflows
+
+          curl -sSLf "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz" -o /tmp/actionlint.tar.gz
+          tar -xzf /tmp/actionlint.tar.gz -C /tmp actionlint
+          /tmp/actionlint

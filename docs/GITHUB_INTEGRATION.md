@@ -1,40 +1,61 @@
-# GitHub App & Hardened GitHub Actions Integration Guide
+# GitHub App, Trusted CI, & Branch Protection Guide
 
-PipelineGuard follows the **Trusted CI Scanning** model: GitHub Actions runs the security scanners inside GitHub's isolated runners, and PipelineGuard verifies, stores, normalises, and enforces policies on those results.
-
----
-
-## 1. Why Trusted CI + Minimal GitHub App?
-
-- **No untrusted code on your server:** PipelineGuard's web server never clones repositories or runs `npm install` / `flutter pub get` from pull requests.
-- **Fork Pull Request Safety:** Untrusted PRs from forks run only the `scan` job with `permissions: contents: read` and **zero secrets**.
-- **Commit-SHA Pinned Actions:** All templates in `templates/github-actions/` pin third-party actions to full 40-character commit SHAs to prevent supply-chain tag hijacking.
-- **No Shell Injection:** Templates never write `${{ github.event.pull_request.title }}` or branch names inside `run:` shell scripts.
+PipelineGuard follows the **Trusted CI Scanning & Out-of-Band Publication** model: GitHub Actions runs static scanners in ephemeral GitHub runners, and PipelineGuard verifies, normalises, enforces policies, and publishes the commit check run **`pipelineguard/gate`**.
 
 ---
 
-## 2. Setting Up a Minimally Privileged GitHub App
+## 1. Two Trusted Publication Paths (No Secrets in Fork PRs!)
 
-1. In GitHub: **Settings → Developer settings → GitHub Apps → New GitHub App**.
-2. Set **Webhook URL** to `https://<your-pipelineguard-host>/api/webhooks/github`.
-3. Set a strong **Webhook secret** and copy it to `GITHUB_WEBHOOK_SECRET` in `.env`.
-4. Grant **only** the minimal repository permissions needed:
-   - **Checks:** Read & write (to publish PipelineGuard check verdicts)
-   - **Contents:** Read-only
-   - **Metadata:** Read-only
-   - **Pull requests:** Read-only
-5. Subscribe to events: `Push`, `Pull request`, `Check suite` / `Installation`.
-6. Install the App **only** on the specific repositories you want PipelineGuard to monitor (never "All repositories" unless intended).
+1. **GitHub App Artifact Pull (Recommended for ALL PRs including Forks)**
+   - Pull request jobs (`pull_request`) run only static scanners with `permissions: contents: read` and **zero upload secrets** (`PIPELINEGUARD_INGEST_SECRET` is never exposed to PR code).
+   - The workflow uploads `.pipelineguard-reports/*` as a GitHub Actions artifact (`pipelineguard-reports` or `pipelineguard-flutter-reports`).
+   - GitHub delivers a signed `workflow_run` webhook to `POST /api/webhooks/github`.
+   - PipelineGuard verifies the `X-Hub-Signature-256` HMAC over the raw body, stores and deduplicates the `X-GitHub-Delivery` ID, queues `PROCESS_GITHUB_WEBHOOK`, fetches the artifact ZIP via the GitHub App installation token (`GET /repos/{owner}/{repo}/actions/runs/{run_id}/artifacts`), schema-validates reports, evaluates policy, and posts the **`pipelineguard/gate`** Check Run to the commit SHA.
+2. **GitHub Actions OIDC (`Authorization: Bearer <jwt>`) on Trusted Pushes**
+   - On `push` to protected branches (`main`), the workflow can authenticate directly to `POST /api/ci/ingest` using GitHub Actions OIDC (`id-token: write`, verified against `https://token.actions.githubusercontent.com/.well-known/jwks`).
+   - PipelineGuard strictly requires the signed JWT claims (`repository`, `sha`, `run_id`) to match the ingested JSON body so no workflow can spoof results for another repository or commit.
 
 ---
 
-## 3. Enabling GitHub Branch Protection / Rulesets
+## 2. Contributor-Modifiable Workflow Trust Limits
 
-> **Important:** The PipelineGuard web dashboard **cannot** block a GitHub merge by itself. You must configure GitHub Branch Protection or Repository Rulesets.
+> **Security Warning:** On `pull_request` events, GitHub runs the workflow file from the PR merge commit (contributor-editable!). A contributor **cannot** steal `CI_INGEST_HMAC_SECRET` or spoof another commit SHA via OIDC because:
+> - No secrets are exposed to PR jobs.
+> - OIDC claims (`repository`, `sha`, `run_id`) are signed by GitHub's identity provider, not controlled by repository YAML.
+> - However, a PR contributor *could* alter a PR workflow step to suppress scanner findings or emit an empty report!
+>
+> **Mandatory Mitigation:**
+> 1. Enable **Zizmor + Actionlint + Opengrep Pipeline Scanning** (`category: PIPELINE`) to flag workflow edits immediately.
+> 2. Protect `.github/workflows/*` with **`CODEOWNERS`** + GitHub Branch Rulesets requiring Code Owner review before merging any workflow modification.
+> 3. Do **not** trigger `pull_request_target` with PR code checkout.
 
-1. In your GitHub repository, open **Settings → Branches → Branch protection rules** (or **Rules → Rulesets**).
-2. Protect `main` (and `release/*`).
-3. Enable **Require a pull request before merging**.
-4. Enable **Require status checks to pass before merging**.
-5. Search for and require the PipelineGuard check name (e.g. `Static Security Scan (Untrusted Isolation)` / `PipelineGuard Check`).
-6. Enable **Do not allow bypassing the above settings** for production branches.
+---
+
+## 3. Minimal-Permission GitHub App Setup
+
+1. Create a GitHub App (**Settings -> Developer settings -> GitHub Apps -> New GitHub App**):
+   - **Webhook URL:** `https://<your-pipelineguard-host>/api/webhooks/github`
+   - **Webhook secret:** Strong random secret -> set `GITHUB_WEBHOOK_SECRET` in `.env`
+   - **Minimal Repository Permissions:**
+     - **Checks:** Read & write (to publish `pipelineguard/gate`)
+     - **Actions:** Read-only (to download `pipelineguard-reports` artifacts for `workflow_run`)
+     - **Contents:** Read-only
+     - **Metadata:** Read-only
+     - **Pull requests:** Read-only
+   - **Subscribe to events:** `Push`, `Pull request`, `Workflow run`, `Installation`, `Installation repositories`
+2. Store the App ID, Installation ID, and private key encrypted in `/integrations` (`GITHUB_APP`), or set `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY_BASE64` in `.env`.
+3. Click **Verify GitHub App & Repo Access** on `/integrations` to confirm live API permissions (`webhookVerified: true`) before trusting events.
+
+---
+
+## 4. Exact Branch Protection / Rulesets for `pipelineguard/gate`
+
+> The PipelineGuard dashboard alone cannot block a GitHub merge. GitHub enforces merges through Branch Protection / Rulesets.
+
+1. Open repository **Settings -> Rules -> Rulesets** (or **Branches -> Branch protection rules**).
+2. Target `main` and `release/*`.
+3. Enable:
+   - **Require a pull request before merging**
+   - **Require review from Code Owners** (protecting `.github/workflows/*`)
+   - **Require status checks to pass** -> Require **`pipelineguard/gate`** (GitHub App check)
+   - **Do not allow bypassing the above settings**

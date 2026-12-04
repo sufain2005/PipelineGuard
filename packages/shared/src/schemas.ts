@@ -17,6 +17,7 @@ export const FindingCategorySchema = z.enum([
   'SAST',
   'DEPENDENCY_VULN',
   'CONTAINER_IAC',
+  'PIPELINE',
   'LICENSE_REVIEW',
   'LINT_ANALYSIS',
 ]);
@@ -34,6 +35,7 @@ export type FindingLifecycle = z.infer<typeof FindingLifecycleSchema>;
 
 export const FindingStatusSchema = z.enum([
   'OPEN',
+  'IN_PROGRESS',
   'RESOLVED',
   'REOPENED',
   'ACCEPTED_RISK',
@@ -45,6 +47,8 @@ export const ScannerNameSchema = z.enum([
   'GITLEAKS',
   'SEMGREP',
   'TRIVY',
+  'ZIZMOR',
+  'ACTIONLINT',
   'DART_ANALYZE',
   'DART_PUB',
   'CYCLONEDX',
@@ -87,6 +91,8 @@ export const TriageFindingInputSchema = z.object({
   assigneeId: z.string().trim().min(1).nullable().optional(),
   dueDate: z.string().datetime().nullable().optional(),
   comment: z.string().trim().min(1).max(2000).optional(),
+  suppressionReason: z.string().trim().min(10).max(1000).optional(),
+  suppressionExpiresAt: z.string().datetime().optional(),
 });
 
 export const RequestExceptionInputSchema = z.object({

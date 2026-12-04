@@ -12,13 +12,19 @@
     "dev:worker": "npm run dev --workspace=@pipelineguard/worker",
     "build": "npm run build --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
+    "test:integration": "npx tsx scripts/verify-integration.ts",
+    "test:e2e": "npx playwright test",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present",
     "db:generate": "npx prisma generate --schema=packages/db/prisma/schema.prisma",
     "db:migrate": "npx prisma migrate deploy --schema=packages/db/prisma/schema.prisma",
-    "db:seed": "npx tsx packages/db/prisma/seed.ts"
+    "db:seed": "npx tsx packages/db/prisma/seed.ts",
+    "scan:fixture": "npx tsx scripts/run-fixture-scan.ts"
   },
   "engines": {
     "node": ">=22.0.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2"
   }
 }

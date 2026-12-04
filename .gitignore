@@ -23,6 +23,12 @@ npm-debug.log*
 Thumbs.db
 tmp/
 coverage/
+.tools/
+.scanner-tmp/
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
 
 # Prisma generated artifacts if emitted outside node_modules
 packages/db/src/generated/

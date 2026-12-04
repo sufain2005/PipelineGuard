@@ -22,12 +22,12 @@ export async function GET() {
       activeWorkers,
       timestamp: new Date().toISOString(),
     });
-  } catch (err) {
+  } catch {
     return Response.json(
       {
         status: 'degraded',
         database: 'unavailable',
-        error: err instanceof Error ? err.message : 'Database check failed',
+        error: 'Database connectivity check failed',
       },
       { status: 503 },
     );

@@ -30,6 +30,21 @@ export function PolicyEditorClient({
   const [projectId, setProjectId] = useState('');
   const [policyMsg, setPolicyMsg] = useState<string | null>(null);
   const [policyErr, setPolicyErr] = useState<string | null>(null);
+  const [dryRunResult, setDryRunResult] = useState<{
+    policyName: string;
+    evaluatedCount: number;
+    regressions: number;
+    improvements: number;
+    comparisons: Array<{
+      scanRunId: string;
+      repository: string;
+      commitSha: string;
+      currentOutcome: string;
+      proposedOutcome: string;
+      changed: boolean;
+      summary: string;
+    }>;
+  } | null>(null);
 
   const [excProjectId, setExcProjectId] = useState(projects[0]?.id ?? '');
   const [excScope, setExcScope] = useState<'RULE' | 'PATH' | 'FINDING'>('RULE');
@@ -37,6 +52,26 @@ export function PolicyEditorClient({
   const [excReason, setExcReason] = useState('');
   const [excDays, setExcDays] = useState('14');
   const [excMsg, setExcMsg] = useState<string | null>(null);
+
+  async function runDryRun() {
+    setPolicyMsg(null);
+    setPolicyErr(null);
+    setDryRunResult(null);
+    const res = await fetch('/api/policies/dry-run', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        projectId: projectId || null,
+        yamlContent,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setPolicyErr(data.error || 'Dry-run failed.');
+      return;
+    }
+    setDryRunResult(data);
+  }
 
   async function submitPolicy(e: React.FormEvent) {
     e.preventDefault();
@@ -157,12 +192,69 @@ export function PolicyEditorClient({
           </div>
 
           {canEditPolicy && (
-            <button
-              type="submit"
-              className="min-h-[44px] rounded-lg bg-sky-600 px-4 text-sm font-semibold text-white hover:bg-sky-500"
-            >
-              Validate, Approve &amp; Publish New Policy Version
-            </button>
+            <div className="flex flex-wrap gap-3">
+              <button
+                type="button"
+                onClick={runDryRun}
+                className="min-h-[44px] rounded-lg border border-amber-500/50 bg-amber-950/50 px-4 text-sm font-semibold text-amber-200 hover:bg-amber-900/50"
+              >
+                Dry-Run Against Recent Scans
+              </button>
+              <button
+                type="submit"
+                className="min-h-[44px] rounded-lg bg-sky-600 px-4 text-sm font-semibold text-white hover:bg-sky-500"
+              >
+                Validate, Approve &amp; Publish New Policy Version
+              </button>
+            </div>
+          )}
+
+          {dryRunResult && (
+            <div className="mt-4 rounded-lg border border-amber-500/30 bg-slate-950/90 p-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <strong className="text-amber-200">
+                  Dry-Run Impact Preview ({dryRunResult.policyName}) — {dryRunResult.evaluatedCount} scan(s) simulated
+                </strong>
+                <span className="text-slate-300">
+                  New Failures: <strong className="text-rose-300">{dryRunResult.regressions}</strong> ·{' '}
+                  Newly Passing: <strong className="text-emerald-300">{dryRunResult.improvements}</strong>
+                </span>
+              </div>
+              {dryRunResult.comparisons.length > 0 && (
+                <div className="mt-3 space-y-1.5">
+                  {dryRunResult.comparisons.map((c) => (
+                    <div
+                      key={c.scanRunId}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded bg-slate-900 px-2.5 py-1.5"
+                    >
+                      <span className="font-mono text-slate-200">
+                        {c.repository} ({c.commitSha})
+                      </span>
+                      <span>
+                        <span className="text-slate-400">{c.currentOutcome}</span>
+                        {' -> '}
+                        <strong
+                          className={
+                            c.proposedOutcome === 'PASS'
+                              ? 'text-emerald-300'
+                              : c.proposedOutcome === 'FAIL'
+                                ? 'text-rose-300'
+                                : 'text-amber-300'
+                          }
+                        >
+                          {c.proposedOutcome}
+                        </strong>
+                        {c.changed && (
+                          <span className="ml-2 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-200">
+                            CHANGED
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
         </form>
       </section>
@@ -272,8 +364,8 @@ export function PolicyEditorClient({
                     <span className="text-sky-300">{ex.status}</span>
                   </div>
                   <p className="mt-0.5 text-slate-400">{ex.reason}</p>
-                  <p className="mt-0.5 text-[11px] text-slate-500">
-                    Expires: {new Date(ex.expiresAtIso).toLocaleDateString()}
+                  <p className="mt-0.5 font-mono text-[11px] text-slate-500">
+                    Expires: {ex.expiresAtIso.slice(0, 10)}
                   </p>
                 </div>
                 {canApproveException && ex.status === 'PENDING' && (

@@ -1,4 +1,5 @@
 import { prisma } from '@pipelineguard/db';
+import { getSlaHealthStatus } from '@pipelineguard/security';
 import { hasPermission } from '@pipelineguard/shared';
 import { AppShell } from '@/components/AppShell';
 import { getPageContext } from '@/lib/page-context';
@@ -63,6 +64,9 @@ export default async function FindingsPage() {
     assigneeEmail: f.assignee?.email ?? null,
     assigneeId: f.assigneeId,
     dueDateIso: f.dueDate ? f.dueDate.toISOString() : null,
+    slaHealth: getSlaHealthStatus(f.dueDate, f.status),
+    suppressionReason: f.suppressionReason ?? null,
+    suppressionExpiresAtIso: f.suppressionExpiresAt ? f.suppressionExpiresAt.toISOString() : null,
     comments: f.comments.map((c) => ({
       id: c.id,
       authorEmail: c.author.email,
@@ -94,6 +98,7 @@ export default async function FindingsPage() {
         findings={findings}
         members={members}
         canTriage={hasPermission(ctx.role, 'finding:triage')}
+        canSuppress={hasPermission(ctx.role, 'exception:approve')}
         canApprovePatch={hasPermission(ctx.role, 'finding:patch_approve')}
       />
     </AppShell>

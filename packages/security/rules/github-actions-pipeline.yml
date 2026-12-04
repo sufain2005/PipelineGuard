@@ -1,0 +1,62 @@
+rules:
+  - id: pg-gha-deploy-missing-environment
+    patterns:
+      - pattern-inside: |
+          jobs:
+            ...
+      - pattern: |
+          $JOB:
+            ...
+            runs-on: $RUNNER
+            ...
+      - pattern-not: |
+          $JOB:
+            ...
+            environment: $ENV
+            ...
+      - metavariable-regex:
+          metavariable: $JOB
+          regex: "(?i).*(deploy|release|prod|publish).*"
+    message: >-
+      Deploy/release job "$JOB" does not define a protected GitHub environment
+      block. Production and release jobs should be gated by protected environment
+      approval rules.
+    languages: [yaml]
+    severity: WARNING
+    metadata:
+      category: pipeline
+      cwe: CWE-284
+      security-severity: "7.5"
+
+  - id: pg-gha-secrets-in-untrusted-trigger
+    patterns:
+      - pattern-inside: |
+          on:
+            pull_request_target: ...
+          ...
+      - pattern-regex: '\$\{\{\s*secrets\.[A-Za-z0-9_]+\s*\}\}'
+    message: >-
+      Workflow triggered by pull_request_target references a secret expression.
+      Untrusted pull requests can exfiltrate secrets if combined with PR code
+      checkout or script injection.
+    languages: [yaml]
+    severity: ERROR
+    metadata:
+      category: pipeline
+      cwe: CWE-200
+      security-severity: "8.8"
+
+  - id: pg-gha-missing-permissions
+    patterns:
+      - pattern-regex: '(?ms)\A[\s\S]*?^on\s*:[\s\S]+'
+      - pattern-not-regex: '(?m)^permissions\s*:'
+    message: >-
+      Workflow does not declare a top-level permissions block. Explicitly set
+      minimal or read-only scopes to prevent overly broad default GITHUB_TOKEN
+      permissions.
+    languages: [yaml]
+    severity: WARNING
+    metadata:
+      category: pipeline
+      cwe: CWE-250
+      security-severity: "6.5"

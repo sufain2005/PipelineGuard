@@ -1,0 +1,48 @@
+rules:
+  - id: pg-js-avoid-eval
+    patterns:
+      - pattern: eval($X)
+    message: Avoid eval() on potentially untrusted input; this enables arbitrary code execution.
+    languages: [javascript, typescript]
+    severity: ERROR
+    metadata:
+      category: security
+      cwe: CWE-95
+      security-severity: "9.0"
+
+  - id: pg-js-child-process-exec
+    patterns:
+      - pattern-either:
+          - pattern: exec($CMD, ...)
+          - pattern: execSync($CMD, ...)
+    message: Shell execution via exec/execSync risks command injection; prefer execFile with an argument array.
+    languages: [javascript, typescript]
+    severity: ERROR
+    metadata:
+      category: security
+      cwe: CWE-78
+      security-severity: "8.5"
+
+  - id: pg-js-sql-template-concat
+    patterns:
+      - pattern-either:
+          - pattern: $DB.query(`...${$VAR}...`)
+          - pattern: $DB.query("..." + $VAR)
+    message: SQL query constructed with string interpolation/concatenation; use parameterized placeholders ($1, $2).
+    languages: [javascript, typescript]
+    severity: ERROR
+    metadata:
+      category: security
+      cwe: CWE-89
+      security-severity: "8.8"
+
+  - id: pg-js-dangerously-set-inner-html
+    patterns:
+      - pattern: $EL.innerHTML = $VAL
+    message: Direct innerHTML assignment risks DOM-based XSS; use textContent or a sanitizer.
+    languages: [javascript, typescript]
+    severity: WARNING
+    metadata:
+      category: security
+      cwe: CWE-79
+      security-severity: "7.2"

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { authErrorResponse, requireOrgPermission } from '@/lib/rbac';
 
 const OpsActionSchema = z.object({
-  action: z.enum(['RETRY_JOB', 'RUN_RETENTION_PREVIEW', 'EXPORT_AUDIT_JSON']),
+  action: z.enum(['RETRY_JOB', 'RUN_RETENTION_PREVIEW', 'RUN_RETENTION_SWEEP', 'EXPORT_AUDIT_JSON']),
   jobId: z.string().optional(),
 });
 
@@ -73,6 +73,33 @@ export async function POST(req: NextRequest) {
       });
 
       return Response.json({ job: updated });
+    }
+
+    if (parsed.data.action === 'RUN_RETENTION_SWEEP') {
+      const retCtx = await requireOrgPermission('retention:manage');
+      const cutoff = new Date(Date.now() - retCtx.organisation.retentionDays * 86_400_000);
+      const deleted = await prisma.scanRun.deleteMany({
+        where: { organisationId: retCtx.organisation.id, createdAt: { lt: cutoff } },
+      });
+      await appendAuditLog({
+        organisationId: retCtx.organisation.id,
+        actorUserId: retCtx.user.id,
+        actorEmail: retCtx.user.email,
+        actorRole: retCtx.effectiveRole,
+        action: 'RETENTION_SWEEP_EXECUTED',
+        targetType: 'Organisation',
+        targetId: retCtx.organisation.id,
+        metadata: {
+          retentionDays: retCtx.organisation.retentionDays,
+          cutoffIso: cutoff.toISOString(),
+          deletedScans: deleted.count,
+        },
+      });
+      return Response.json({
+        retentionDays: retCtx.organisation.retentionDays,
+        cutoffIso: cutoff.toISOString(),
+        deletedScans: deleted.count,
+      });
     }
 
     // RUN_RETENTION_PREVIEW

@@ -1,11 +1,13 @@
 # PipelineGuard Hardened CI Template — JavaScript / TypeScript (Next.js, Node.js)
 #
-# Security Properties:
+# Security & Trust Boundaries:
 # - Minimal permissions (`contents: read`)
-# - Third-party actions pinned to full commit SHAs
-# - Untrusted PR code never receives PipelineGuard ingestion secrets
-# - No repository-controlled expressions (${{ github.event.* }}) interpolated into shell scripts
-# - Never runs `npm install` or build scripts from untrusted PR code during static scanning
+# - Third-party actions pinned to full 40-character commit SHAs
+# - Fork & internal PRs run in untrusted isolation with ZERO upload secrets
+# - PipelineGuard fetches `pipelineguard-reports` asynchronously via GitHub App `workflow_run` API
+#   and publishes `pipelineguard/gate` back to the commit, OR trusted pushes can use GitHub OIDC.
+# - Contributor-modifiable workflows in PRs cannot fake repo/commit identity under OIDC or bypass
+#   protected-branch rulesets when `.github/workflows/` changes require CODEOWNERS approval.
 
 name: PipelineGuard JS/TS Security Scan
 
@@ -15,12 +17,11 @@ on:
   push:
     branches: [main, master]
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   scan:
-    name: Static Security Scan (Untrusted Isolation)
+    name: Static & Pipeline Security Scan (Untrusted Isolation)
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -36,21 +37,23 @@ jobs:
 
       - name: Run Gitleaks (MIT CLI — Secret Detection)
         run: |
-          GITLEAKS_VER="8.24.0"
+          GITLEAKS_VER="8.30.1"
           curl -sSLf "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VER}/gitleaks_${GITLEAKS_VER}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
           curl -sSLf "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VER}/gitleaks_${GITLEAKS_VER}_checksums.txt" -o /tmp/gitleaks_checksums.txt
           grep "gitleaks_${GITLEAKS_VER}_linux_x64.tar.gz" /tmp/gitleaks_checksums.txt | (cd /tmp && sha256sum -c -)
           tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
           /tmp/gitleaks detect --source . --redact --report-format json --report-path .pipelineguard-reports/gitleaks.json --exit-code 0
 
-      - name: Run Semgrep CE (LGPL-2.1 Engine — JS/TS SAST)
+      - name: Run Opengrep (LGPL-2.1 Engine — JS/TS SAST)
         run: |
-          python3 -m pip install --quiet semgrep==1.109.0
-          semgrep scan --config p/javascript --config p/typescript --config p/nodejs --sarif --output .pipelineguard-reports/semgrep.sarif || true
+          OPENGREP_VER="2.1.0"
+          curl -sSLf "https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VER}/opengrep_manylinux_x86.tar.gz" -o /tmp/opengrep.tar.gz
+          tar -xzf /tmp/opengrep.tar.gz -C /tmp
+          /tmp/opengrep scan --no-git-ignore --config auto --sarif --output .pipelineguard-reports/semgrep.sarif . || true
 
-      - name: Run Trivy (Apache 2.0 — Dependencies, IaC & CycloneDX SBOM)
+      - name: Run Trivy (Apache 2.0 — Dependencies, Dockerfile & CycloneDX SBOM)
         run: |
-          TRIVY_VER="0.58.0"
+          TRIVY_VER="0.77.0"
           curl -sSLf "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VER}/trivy_${TRIVY_VER}_Linux-64bit.tar.gz" -o /tmp/trivy.tar.gz
           curl -sSLf "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VER}/trivy_${TRIVY_VER}_checksums.txt" -o /tmp/trivy_checksums.txt
           grep "trivy_${TRIVY_VER}_Linux-64bit.tar.gz" /tmp/trivy_checksums.txt | (cd /tmp && sha256sum -c -)
@@ -58,20 +61,33 @@ jobs:
           /tmp/trivy fs --scanners vuln,misconfig,license --format json --output .pipelineguard-reports/trivy.json .
           /tmp/trivy fs --format cyclonedx --output .pipelineguard-reports/sbom.cdx.json .
 
-      - name: Upload scan artifacts for trusted publication
+      - name: Run Zizmor & Actionlint (MIT — Workflow Security & Syntax)
+        run: |
+          ZIZMOR_VER="1.33.1"
+          curl -sSLf "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VER}/zizmor-x86_64-unknown-linux-gnu.tar.gz" -o /tmp/zizmor.tar.gz
+          tar -xzf /tmp/zizmor.tar.gz -C /tmp zizmor
+          /tmp/zizmor --offline --format=sarif . > .pipelineguard-reports/zizmor.sarif || true
+
+          ACTIONLINT_VER="1.7.12"
+          curl -sSLf "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VER}/actionlint_${ACTIONLINT_VER}_linux_amd64.tar.gz" -o /tmp/actionlint.tar.gz
+          tar -xzf /tmp/actionlint.tar.gz -C /tmp actionlint
+          /tmp/actionlint -format '{{json .}}' > .pipelineguard-reports/actionlint.json || true
+
+      - name: Upload scan artifacts for trusted backend fetch (Fork-PR Safe)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pipelineguard-reports
           path: .pipelineguard-reports/*.json,.pipelineguard-reports/*.sarif
           retention-days: 7
 
-  publish-push:
-    name: Publish Verified Scan (Main Branch Push Only)
+  upload-scan-reports:
+    name: Upload Verified Scan via OIDC (Push Only — Never Fork PRs)
     if: github.event_name == 'push'
     needs: [scan]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      id-token: write
     steps:
       - name: Download scan artifacts
         uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
@@ -79,15 +95,18 @@ jobs:
           name: pipelineguard-reports
           path: .pipelineguard-reports
 
-      - name: Sign & upload verified reports to PipelineGuard
-        if: env.PIPELINEGUARD_URL != '' && env.PIPELINEGUARD_INGEST_SECRET != ''
+      - name: Upload verified reports via GitHub OIDC (or HMAC fallback)
+        if: vars.PIPELINEGUARD_URL != ''
         env:
           PIPELINEGUARD_URL: ${{ vars.PIPELINEGUARD_URL }}
+          PIPELINEGUARD_OIDC_AUDIENCE: ${{ vars.PIPELINEGUARD_OIDC_AUDIENCE }}
           PIPELINEGUARD_INGEST_SECRET: ${{ secrets.PIPELINEGUARD_INGEST_SECRET }}
           REPO_FULL_NAME: ${{ github.repository }}
           COMMIT_SHA: ${{ github.sha }}
           BRANCH_NAME: ${{ github.ref_name }}
           WORKFLOW_RUN_ID: ${{ github.run_id }}
+          ACTIONS_ID_TOKEN_REQUEST_URL: ${{ env.ACTIONS_ID_TOKEN_REQUEST_URL }}
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ${{ env.ACTIONS_ID_TOKEN_REQUEST_TOKEN }}
         run: |
           node - <<'EOF'
           const fs = require('node:fs');
@@ -101,20 +120,37 @@ jobs:
             reports: [
               { format: 'GITLEAKS_JSON', content: JSON.parse(fs.readFileSync('.pipelineguard-reports/gitleaks.json', 'utf8')) },
               { format: 'SARIF', scannerHint: 'SEMGREP', content: JSON.parse(fs.readFileSync('.pipelineguard-reports/semgrep.sarif', 'utf8')) },
+              { format: 'SARIF', scannerHint: 'ZIZMOR', content: JSON.parse(fs.readFileSync('.pipelineguard-reports/zizmor.sarif', 'utf8')) },
+              { format: 'ACTIONLINT_JSON', scannerHint: 'ACTIONLINT', content: JSON.parse(fs.readFileSync('.pipelineguard-reports/actionlint.json', 'utf8')) },
               { format: 'TRIVY_JSON', content: JSON.parse(fs.readFileSync('.pipelineguard-reports/trivy.json', 'utf8')) },
               { format: 'CYCLONEDX_JSON', content: JSON.parse(fs.readFileSync('.pipelineguard-reports/sbom.cdx.json', 'utf8')) },
             ],
           });
-          const sig = 'sha256=' + crypto.createHmac('sha256', process.env.PIPELINEGUARD_INGEST_SECRET).update(payload).digest('hex');
-          fetch(process.env.PIPELINEGUARD_URL + '/api/ci/ingest', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', 'x-pipelineguard-signature': sig },
-            body: payload,
-          }).then(async (res) => {
+          (async () => {
+            const headers = { 'content-type': 'application/json' };
+            if (process.env.ACTIONS_ID_TOKEN_REQUEST_URL && process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) {
+              const aud = encodeURIComponent(process.env.PIPELINEGUARD_OIDC_AUDIENCE || 'pipelineguard');
+              const tokRes = await fetch(`${process.env.ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${aud}`, {
+                headers: { authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` },
+              });
+              if (tokRes.ok) {
+                const tokJson = await tokRes.json();
+                headers.authorization = `Bearer ${tokJson.value}`;
+              }
+            }
+            if (!headers.authorization && process.env.PIPELINEGUARD_INGEST_SECRET) {
+              headers['x-pipelineguard-signature'] =
+                'sha256=' + crypto.createHmac('sha256', process.env.PIPELINEGUARD_INGEST_SECRET).update(payload).digest('hex');
+            }
+            const res = await fetch(process.env.PIPELINEGUARD_URL + '/api/ci/ingest', {
+              method: 'POST',
+              headers,
+              body: payload,
+            });
             if (!res.ok) {
               console.error('Upload failed:', res.status, await res.text());
               process.exit(1);
             }
             console.log('Verified reports queued:', await res.text());
-          });
+          })();
           EOF

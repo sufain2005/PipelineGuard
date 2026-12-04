@@ -5,3 +5,5 @@ export * from './parsers.js';
 export * from './lifecycle.js';
 export * from './policy-engine.js';
 export * from './patch-advisor.js';
+export * from './github.js';
+export * from './release-bundle.js';

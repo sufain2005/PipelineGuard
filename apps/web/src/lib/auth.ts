@@ -14,11 +14,25 @@ export const auth = betterAuth({
   appName: 'PipelineGuard',
   secret: authSecret,
   baseURL: process.env.BETTER_AUTH_URL || 'http://localhost:3000',
-  trustedOrigins: [
-    'http://localhost:3000',
-    'http://127.0.0.1:3000',
-    ...(process.env.BETTER_AUTH_URL ? [process.env.BETTER_AUTH_URL] : []),
-  ],
+  trustedOrigins: (request) => {
+    const allowed = new Set<string>([
+      'http://localhost:3000',
+      'http://127.0.0.1:3000',
+      ...(process.env.BETTER_AUTH_URL ? [process.env.BETTER_AUTH_URL] : []),
+    ]);
+    if (process.env.NODE_ENV !== 'production' && request) {
+      const origin = request.headers.get('origin');
+      if (
+        origin &&
+        /^http:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$/.test(
+          origin,
+        )
+      ) {
+        allowed.add(origin);
+      }
+    }
+    return Array.from(allowed);
+  },
   database: prismaAdapter(prisma, {
     provider: 'postgresql',
   }),
@@ -46,7 +60,7 @@ export const auth = betterAuth({
     },
   },
   advanced: {
-    useSecureCookies: process.env.NODE_ENV === 'production',
+    useSecureCookies: (process.env.BETTER_AUTH_URL || '').startsWith('https://'),
     cookiePrefix: 'pipelineguard',
   },
   plugins: [

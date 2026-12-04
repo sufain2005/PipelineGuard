@@ -1,13 +1,11 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { authClient } from '@/lib/auth-client';
 
 export default function AuthPage() {
-  const router = useRouter();
   const { data: session, refetch } = authClient.useSession();
 
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
@@ -66,8 +64,7 @@ export default function AuthPage() {
           setMessage('Enter your 6-digit authenticator code (or a backup recovery code).');
           return;
         }
-        router.push('/');
-        router.refresh();
+        window.location.assign('/');
       } else {
         const res = await authClient.signUp.email({
           email: email.trim(),
@@ -80,8 +77,7 @@ export default function AuthPage() {
         }
         setMessage('Account created! Redirecting to set up your organisation...');
         await refetch();
-        router.push('/');
-        router.refresh();
+        window.location.assign('/');
       }
     } catch (err) {
       setError(
@@ -107,8 +103,7 @@ export default function AuthPage() {
         setError(res.error.message || 'Invalid verification code.');
         return;
       }
-      router.push('/');
-      router.refresh();
+      window.location.assign('/');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Two-factor verification failed.');
     } finally {
@@ -159,6 +154,38 @@ export default function AuthPage() {
     }
   }
 
+  async function handleDemoSignIn(demoEmail: string) {
+    setError(null);
+    setMessage(null);
+    setEmail(demoEmail);
+    setPassword('PipelineGuard!Demo2026');
+    setBusy(true);
+    try {
+      const res = await authClient.signIn.email({
+        email: demoEmail,
+        password: 'PipelineGuard!Demo2026',
+      });
+      if (res.error) {
+        setError(res.error.message || `Sign in failed (HTTP ${res.error.status ?? 400}).`);
+        return;
+      }
+      if ((res.data as { twoFactorRedirect?: boolean } | null)?.twoFactorRedirect) {
+        setNeedsTotp(true);
+        setMessage('Enter your 6-digit authenticator code (or a backup recovery code).');
+        return;
+      }
+      window.location.assign('/');
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? `Request error: ${err.message}`
+          : 'Unable to reach authentication server.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="mx-auto max-w-xl px-4 py-10">
       <div className="mb-6 flex items-center justify-between">
@@ -166,9 +193,11 @@ export default function AuthPage() {
           <ShieldCheck className="h-6 w-6 text-sky-400" />
           PipelineGuard
         </Link>
-        <Link href="/" className="text-sm text-sky-400 hover:underline">
-          Back to Dashboard
-        </Link>
+        {session?.user && (
+          <Link href="/" className="text-sm text-sky-400 hover:underline">
+            Go to Dashboard
+          </Link>
+        )}
       </div>
 
       {dbStatus === 'unavailable' && (
@@ -425,16 +454,26 @@ export default function AuthPage() {
                 Local Seeded Demo Accounts (After running db:seed)
               </h2>
               {mode === 'signin' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEmail('admin@busyaavaga.local');
-                    setPassword('PipelineGuard!Demo2026');
-                  }}
-                  className="rounded border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 text-xs font-semibold text-amber-200 hover:bg-amber-500/30"
-                >
-                  Fill Admin Demo
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleDemoSignIn('admin@busyaavaga.local')}
+                    className="rounded border border-emerald-400/40 bg-emerald-500/20 px-2.5 py-1 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/30 disabled:opacity-50"
+                  >
+                    One-Click Demo Admin Sign In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEmail('admin@busyaavaga.local');
+                      setPassword('PipelineGuard!Demo2026');
+                    }}
+                    className="rounded border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 text-xs font-semibold text-amber-200 hover:bg-amber-500/30"
+                  >
+                    Fill Only
+                  </button>
+                </div>
               )}
             </div>
             <ul className="mt-2 space-y-1">

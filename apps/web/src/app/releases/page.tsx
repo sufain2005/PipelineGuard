@@ -40,6 +40,7 @@ export default async function ReleasesPage() {
         <ReleaseGateClient
           repositories={repositories}
           canApprove={hasPermission(ctx.role, 'release:approve')}
+          canEmergencyOverride={hasPermission(ctx.role, 'integration:manage')}
         />
 
         {releases.length === 0 ? (
@@ -55,7 +56,7 @@ export default async function ReleasesPage() {
                   <th scope="col">Repository / Commit</th>
                   <th scope="col">Artifact &amp; Digest</th>
                   <th scope="col">Gate Outcome</th>
-                  <th scope="col">Environment / Status</th>
+                  <th scope="col">Environment / Evidence</th>
                 </tr>
               </thead>
               <tbody>
@@ -63,7 +64,14 @@ export default async function ReleasesPage() {
                   <tr key={rel.id}>
                     <th scope="row" className="font-semibold text-white">
                       {rel.releaseTag}
-                      <div className="mt-1"><DemoBadge isDemo={rel.isDemo} /></div>
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        <DemoBadge isDemo={rel.isDemo} />
+                        {rel.isOverride && (
+                          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
+                            OVERRIDE
+                          </span>
+                        )}
+                      </div>
                     </th>
                     <td data-label="Repository / Commit" className="text-xs">
                       <div className="font-mono text-slate-200">{rel.repository.fullName}</div>
@@ -86,9 +94,29 @@ export default async function ReleasesPage() {
                         {rel.gateOutcome}
                       </span>
                     </td>
-                    <td data-label="Environment / Status" className="text-xs text-slate-300">
-                      {rel.deploymentEnvironment} · {rel.deploymentOutcome}
+                    <td data-label="Environment / Evidence" className="text-xs text-slate-300">
+                      <div>
+                        {rel.deploymentEnvironment} · {rel.deploymentOutcome}
+                      </div>
                       {rel.notes && <div className="mt-0.5 text-[11px] text-slate-400">{rel.notes}</div>}
+                      {rel.isOverride && rel.overrideExpiresAt && (
+                        <div className="mt-0.5 text-[11px] text-amber-300">
+                          Override expires: {rel.overrideExpiresAt.toISOString()}
+                        </div>
+                      )}
+                      {rel.evidenceBundleHash && (
+                        <div className="mt-1 font-mono text-[10px] text-slate-400">
+                          Bundle {rel.evidenceBundleHash.slice(0, 24)}...
+                        </div>
+                      )}
+                      <div className="mt-2">
+                        <a
+                          href={`/api/releases/${rel.id}/bundle`}
+                          className="inline-flex min-h-[32px] items-center rounded border border-sky-500/40 bg-sky-500/15 px-2.5 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25"
+                        >
+                          Download Evidence JSON (SHA-256)
+                        </a>
+                      </div>
                     </td>
                   </tr>
                 ))}

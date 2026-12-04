@@ -3,9 +3,11 @@
 # Coverage & Documented Gaps:
 # - Gitleaks (MIT): Scans Dart/Flutter source and config for leaked secrets.
 # - Trivy (Apache 2.0): Scans pubspec.lock for known dependency CVEs, licenses & SBOM.
+# - Zizmor & Actionlint (MIT): Audits GitHub Actions workflow files for pipeline flaws.
 # - `dart analyze --format=json`: Static type/linter diagnostics (tagged LINT_ANALYSIS, not SAST).
 # - `dart pub outdated --json`: Dependency freshness check.
-# - GAP: Semgrep CE has no Dart parser; native Android (Kotlin/Java/Gradle) and
+# - Fork & internal PRs upload artifacts with ZERO secrets; PipelineGuard pulls artifacts securely via GitHub App.
+# - GAP: Semgrep/Opengrep CE has no Dart parser; native Android (Kotlin/Java/Gradle) and
 #        iOS (Swift/Xcode signing) runtime mobile security checks are not included.
 
 name: PipelineGuard Flutter/Dart Security Scan
@@ -16,12 +18,11 @@ on:
   push:
     branches: [main, master]
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   scan:
-    name: Flutter Static & Dependency Scan (Untrusted Isolation)
+    name: Flutter Static & Pipeline Scan (Untrusted Isolation)
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -42,7 +43,7 @@ jobs:
 
       - name: Run Gitleaks (Secret Detection)
         run: |
-          GITLEAKS_VER="8.24.0"
+          GITLEAKS_VER="8.30.1"
           curl -sSLf "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VER}/gitleaks_${GITLEAKS_VER}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
           curl -sSLf "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VER}/gitleaks_${GITLEAKS_VER}_checksums.txt" -o /tmp/gitleaks_checksums.txt
           grep "gitleaks_${GITLEAKS_VER}_linux_x64.tar.gz" /tmp/gitleaks_checksums.txt | (cd /tmp && sha256sum -c -)
@@ -51,7 +52,7 @@ jobs:
 
       - name: Run Trivy on pubspec.lock & generate CycloneDX SBOM
         run: |
-          TRIVY_VER="0.58.0"
+          TRIVY_VER="0.77.0"
           curl -sSLf "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VER}/trivy_${TRIVY_VER}_Linux-64bit.tar.gz" -o /tmp/trivy.tar.gz
           curl -sSLf "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VER}/trivy_${TRIVY_VER}_checksums.txt" -o /tmp/trivy_checksums.txt
           grep "trivy_${TRIVY_VER}_Linux-64bit.tar.gz" /tmp/trivy_checksums.txt | (cd /tmp && sha256sum -c -)
@@ -59,15 +60,27 @@ jobs:
           /tmp/trivy fs --scanners vuln,misconfig,license --format json --output .pipelineguard-reports/trivy.json .
           /tmp/trivy fs --format cyclonedx --output .pipelineguard-reports/sbom.cdx.json .
 
+      - name: Run Zizmor & Actionlint (Workflow Security & Syntax)
+        run: |
+          ZIZMOR_VER="1.33.1"
+          curl -sSLf "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VER}/zizmor-x86_64-unknown-linux-gnu.tar.gz" -o /tmp/zizmor.tar.gz
+          tar -xzf /tmp/zizmor.tar.gz -C /tmp zizmor
+          /tmp/zizmor --offline --format=sarif . > .pipelineguard-reports/zizmor.sarif || true
+
+          ACTIONLINT_VER="1.7.12"
+          curl -sSLf "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VER}/actionlint_${ACTIONLINT_VER}_linux_amd64.tar.gz" -o /tmp/actionlint.tar.gz
+          tar -xzf /tmp/actionlint.tar.gz -C /tmp actionlint
+          /tmp/actionlint -format '{{json .}}' > .pipelineguard-reports/actionlint.json || true
+
       - name: Run Dart Analyzer & Pub Outdated (No build_runner / untrusted scripts)
         run: |
           flutter pub get --offline || flutter pub get
           dart analyze --format=json > .pipelineguard-reports/dart-analyze.json || true
           dart pub outdated --json > .pipelineguard-reports/dart-pub-outdated.json || true
 
-      - name: Upload Flutter scan artifacts
+      - name: Upload Flutter scan artifacts (Fork-PR Safe)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pipelineguard-flutter-reports
-          path: .pipelineguard-reports/*.json
+          path: .pipelineguard-reports/*.json,.pipelineguard-reports/*.sarif
           retention-days: 7

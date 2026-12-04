@@ -6,9 +6,11 @@ import { useState } from 'react';
 export function ReleaseGateClient({
   repositories,
   canApprove,
+  canEmergencyOverride = false,
 }: {
   repositories: Array<{ id: string; fullName: string }>;
   canApprove: boolean;
+  canEmergencyOverride?: boolean;
 }) {
   const router = useRouter();
   const [repoFullName, setRepoFullName] = useState(repositories[0]?.fullName ?? '');
@@ -17,6 +19,9 @@ export function ReleaseGateClient({
   const [artifactName, setArtifactName] = useState('');
   const [artifactDigest, setArtifactDigest] = useState('');
   const [env, setEnv] = useState<'PRODUCTION' | 'STAGING'>('PRODUCTION');
+  const [emergencyOverride, setEmergencyOverride] = useState(false);
+  const [overrideReason, setOverrideReason] = useState('');
+  const [overrideHours, setOverrideHours] = useState('24');
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -26,6 +31,9 @@ export function ReleaseGateClient({
     e.preventDefault();
     setMessage(null);
     setError(null);
+    const overrideExpiresAt = emergencyOverride
+      ? new Date(Date.now() + Number(overrideHours) * 3600_000).toISOString()
+      : undefined;
     const res = await fetch('/api/releases/verify', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -37,6 +45,13 @@ export function ReleaseGateClient({
         artifactDigest: artifactDigest.trim(),
         deploymentEnvironment: env,
         approveNow: true,
+        ...(emergencyOverride
+          ? {
+              emergencyOverride: true,
+              overrideReason: overrideReason.trim(),
+              overrideExpiresAt,
+            }
+          : {}),
       }),
     });
     const data = await res.json();
@@ -143,11 +158,56 @@ export function ReleaseGateClient({
         </div>
       </div>
 
+      {canEmergencyOverride && (
+        <div className="rounded-lg border border-amber-500/30 bg-amber-950/20 p-3 text-xs">
+          <label className="inline-flex items-center gap-2 font-semibold text-amber-200">
+            <input
+              type="checkbox"
+              checked={emergencyOverride}
+              onChange={(e) => setEmergencyOverride(e.target.checked)}
+            />
+            Org Admin Emergency Override (Requires MFA, Written Reason, &amp; Expiry &lt;= 7 days)
+          </label>
+          {emergencyOverride && (
+            <div className="mt-3 grid gap-3 sm:grid-cols-3">
+              <div className="sm:col-span-2">
+                <label htmlFor="rel-ovr-reason" className="block text-amber-200">
+                  Override Justification (min 15 characters)
+                </label>
+                <input
+                  id="rel-ovr-reason"
+                  required
+                  minLength={15}
+                  value={overrideReason}
+                  onChange={(e) => setOverrideReason(e.target.value)}
+                  placeholder="Incident ticket ID & justification for emergency hotfix release"
+                  className="mt-1 min-h-[38px] w-full rounded border border-slate-700 bg-slate-950 px-2.5 text-white"
+                />
+              </div>
+              <div>
+                <label htmlFor="rel-ovr-hrs" className="block text-amber-200">
+                  Expires After (Hours, max 168)
+                </label>
+                <input
+                  id="rel-ovr-hrs"
+                  type="number"
+                  min={1}
+                  max={168}
+                  value={overrideHours}
+                  onChange={(e) => setOverrideHours(e.target.value)}
+                  className="mt-1 min-h-[38px] w-full rounded border border-slate-700 bg-slate-950 px-2.5 text-white"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       <button
         type="submit"
         className="min-h-[44px] rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-500"
       >
-        Verify Passing Scan &amp; Approve Release
+        {emergencyOverride ? 'Issue Audited Emergency Override' : 'Verify Passing Scan & Approve Release'}
       </button>
     </form>
   );

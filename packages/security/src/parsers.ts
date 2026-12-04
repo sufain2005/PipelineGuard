@@ -89,7 +89,8 @@ export function classifyLicenseRisk(licenseId: string): {
 export function parseGitleaksJson(
   payload: unknown,
   repositoryKey: string,
-  scannerVersion = '8.24.0',
+  scannerVersion = '8.30.1',
+  workspacePrefix?: string,
 ): NormalizedReportOutput {
   if (!Array.isArray(payload)) {
     throw new ReportValidationError('Gitleaks JSON report must be an array of findings.');
@@ -98,7 +99,15 @@ export function parseGitleaksJson(
   const findings: NormalizedFindingInput[] = payload.map((item) => {
     const rec = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
     const ruleId = String(rec.RuleID ?? rec.ruleId ?? 'gitleaks-secret');
-    const filePath = normalizeRepoPath(typeof rec.File === 'string' ? rec.File : null);
+    let rawFile = typeof rec.File === 'string' ? rec.File : null;
+    if (rawFile && workspacePrefix) {
+      const normWs = workspacePrefix.replace(/\\/g, '/').replace(/\/$/, '');
+      const normRaw = rawFile.replace(/\\/g, '/');
+      if (normRaw.toLowerCase().startsWith(normWs.toLowerCase() + '/')) {
+        rawFile = normRaw.slice(normWs.length + 1);
+      }
+    }
+    const filePath = normalizeRepoPath(rawFile);
     const lineStart = typeof rec.StartLine === 'number' ? rec.StartLine : null;
     const lineEnd = typeof rec.EndLine === 'number' ? rec.EndLine : lineStart;
     const rawDesc = typeof rec.Description === 'string' ? rec.Description : `Hardcoded secret detected (${ruleId})`;
@@ -155,26 +164,80 @@ export function parseGitleaksJson(
   };
 }
 
+function stripWorkspacePrefix(rawPath: string | null, workspacePrefix?: string): string | null {
+  if (!rawPath) return null;
+  let result = rawPath.replace(/\\/g, '/');
+  if (workspacePrefix) {
+    const normWs = workspacePrefix.replace(/\\/g, '/').replace(/\/$/, '');
+    if (result.toLowerCase().startsWith(normWs.toLowerCase() + '/')) {
+      result = result.slice(normWs.length + 1);
+    } else {
+      const workDirName = normWs.split('/').filter(Boolean).pop();
+      if (workDirName) {
+        const marker = `${workDirName}/`;
+        const idx = result.indexOf(marker);
+        if (idx !== -1) {
+          result = result.slice(idx + marker.length);
+        }
+      }
+    }
+  }
+  return result;
+}
+
+function resolvePipelineRemediation(ruleId: string, providedHelp?: string | null): string {
+  const cleanHelp = providedHelp?.trim();
+  if (cleanHelp && cleanHelp.length > 0 && !cleanHelp.startsWith('Review flagged pattern')) {
+    return redactText(cleanHelp);
+  }
+  const id = ruleId.toLowerCase();
+  if (id.includes('unpinned-uses')) {
+    return 'Pin third-party GitHub Actions to a full 40-character commit SHA with a version comment (for example `actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2`).';
+  }
+  if (id.includes('excessive-permissions') || id.includes('missing-permissions')) {
+    return 'Set `permissions: {}` at workflow top level and grant only minimal per-job scopes such as `contents: read`.';
+  }
+  if (id.includes('dangerous-triggers')) {
+    return 'Replace `pull_request_target` with `pull_request` when checking out or executing pull request code.';
+  }
+  if (id.includes('template-injection') || id.includes('expression')) {
+    return 'Never interpolate untrusted `${{ github.event.* }}` values directly in `run:`; pass them via step `env:` variables and quote `"$VAR"` in shell scripts.';
+  }
+  if (id.includes('artipacked')) {
+    return 'Set `persist-credentials: false` on `actions/checkout` unless pushing commits intentionally.';
+  }
+  if (id.includes('secrets-in-untrusted-trigger')) {
+    return 'Remove `${{ secrets.* }}` access from jobs triggered by untrusted PR events and move secret operations into a post-merge workflow or protected environment.';
+  }
+  if (id.includes('deploy-missing-environment')) {
+    return 'Add a protected `environment:` (for example `environment: production`) with required reviewers to every deployment or release job.';
+  }
+  return 'Review the flagged CI/CD workflow pattern and apply least-privilege GitHub Actions hardening.';
+}
+
 export function parseSarifReport(
   payload: unknown,
   repositoryKey: string,
   scannerHint: ScannerName = 'SEMGREP',
+  workspacePrefix?: string,
 ): NormalizedReportOutput {
   if (!payload || typeof payload !== 'object' || !Array.isArray((payload as Record<string, unknown>).runs)) {
     throw new ReportValidationError('SARIF report must contain a runs array.');
   }
 
-  const doc = payload as { runs: Array<Record<string, unknown>> };
+  const doc = payload as { version?: string; runs: Array<Record<string, unknown>> };
   const findings: NormalizedFindingInput[] = [];
   let scannerName: ScannerName = scannerHint;
-  let scannerVersion = 'unknown';
+  let scannerVersion = typeof doc.version === 'string' ? doc.version : 'unknown';
 
   for (const run of doc.runs) {
     const tool = (run.tool as Record<string, unknown> | undefined)?.driver as Record<string, unknown> | undefined;
     const toolName = String(tool?.name ?? '').toLowerCase();
     if (toolName.includes('gitleaks')) scannerName = 'GITLEAKS';
     else if (toolName.includes('trivy')) scannerName = 'TRIVY';
-    else if (toolName.includes('semgrep')) scannerName = 'SEMGREP';
+    else if (toolName.includes('zizmor')) scannerName = 'ZIZMOR';
+    else if (toolName.includes('actionlint')) scannerName = 'ACTIONLINT';
+    else if (toolName.includes('semgrep') || toolName.includes('opengrep')) scannerName = 'SEMGREP';
     if (typeof tool?.semanticVersion === 'string') scannerVersion = tool.semanticVersion;
     else if (typeof tool?.version === 'string') scannerVersion = tool.version;
 
@@ -199,20 +262,38 @@ export function parseSarifReport(
 
       const locs = Array.isArray(res.locations) ? res.locations : [];
       const phys = (locs[0] as Record<string, unknown> | undefined)?.physicalLocation as Record<string, unknown> | undefined;
-      const filePath = normalizeRepoPath(
+      const rawUri = stripWorkspacePrefix(
         ((phys?.artifactLocation as Record<string, unknown> | undefined)?.uri as string | undefined) ?? null,
+        workspacePrefix,
       );
+      const filePath = normalizeRepoPath(rawUri);
       const region = phys?.region as Record<string, unknown> | undefined;
       const lineStart = typeof region?.startLine === 'number' ? region.startLine : null;
       const lineEnd = typeof region?.endLine === 'number' ? region.endLine : lineStart;
 
       const props = (ruleDef?.properties as Record<string, unknown> | undefined) ?? {};
-      const severity = mapSeverity(props['security-severity'] ? (Number(props['security-severity']) >= 9 ? 'CRITICAL' : Number(props['security-severity']) >= 7 ? 'HIGH' : Number(props['security-severity']) >= 4 ? 'MEDIUM' : 'LOW') : res.level);
-      const category: FindingCategory = scannerName === 'GITLEAKS' ? 'SECRET' : scannerName === 'TRIVY' ? 'CONTAINER_IAC' : 'SAST';
+      const tags = Array.isArray(props.tags) ? props.tags.map((t) => String(t).toLowerCase()) : [];
+      const isPipelineRule =
+        scannerName === 'ZIZMOR' ||
+        scannerName === 'ACTIONLINT' ||
+        props.category === 'pipeline' ||
+        ruleId.includes('pg-gha-') ||
+        tags.some((t) => t.includes('pipeline') || t.includes('github-actions'));
 
-      const helpText = redactText(
-        String((ruleDef?.help as Record<string, unknown> | undefined)?.text ?? 'Review flagged pattern and apply secure coding guidance for this rule.'),
-      );
+      const severity = mapSeverity(props['security-severity'] ? (Number(props['security-severity']) >= 9 ? 'CRITICAL' : Number(props['security-severity']) >= 7 ? 'HIGH' : Number(props['security-severity']) >= 4 ? 'MEDIUM' : 'LOW') : res.level);
+      const category: FindingCategory =
+        scannerName === 'GITLEAKS'
+          ? 'SECRET'
+          : isPipelineRule
+            ? 'PIPELINE'
+            : scannerName === 'TRIVY'
+              ? 'CONTAINER_IAC'
+              : 'SAST';
+
+      const rawHelpText = (ruleDef?.help as Record<string, unknown> | undefined)?.text as string | undefined;
+      const helpText = isPipelineRule
+        ? resolvePipelineRemediation(ruleId, rawHelpText)
+        : redactText(String(rawHelpText ?? 'Review flagged pattern and apply secure coding guidance for this rule.'));
 
       findings.push({
         fingerprint: computeFindingFingerprint({
@@ -251,17 +332,35 @@ export function parseSarifReport(
   return {
     scannerName,
     scannerVersion,
-    rulesetVersion: scannerName === 'SEMGREP' ? 'semgrep-ce-rules' : null,
-    scanScope: scannerName === 'GITLEAKS' ? 'repository-secrets' : 'static-analysis',
+    rulesetVersion:
+      scannerName === 'SEMGREP'
+        ? 'opengrep-rules'
+        : scannerName === 'ZIZMOR'
+          ? 'zizmor-offline'
+          : scannerName === 'ACTIONLINT'
+            ? 'actionlint-default'
+            : null,
+    scanScope:
+      scannerName === 'GITLEAKS'
+        ? 'repository-secrets'
+        : scannerName === 'ZIZMOR' || scannerName === 'ACTIONLINT'
+          ? 'cicd-pipeline-workflows'
+          : 'static-analysis',
     findings,
     coverageNote:
-      scannerName === 'SEMGREP'
-        ? 'Semgrep CE single-file and intra-file SAST rules (JS/TS, YAML, Dockerfile).'
-        : 'SARIF 2.1.0 normalised scanner results.',
+      scannerName === 'ZIZMOR'
+        ? 'GitHub Actions security audit via zizmor (permissions, triggers, unpinned SHAs, template injection, artifacts).'
+        : scannerName === 'ACTIONLINT'
+          ? 'GitHub Actions workflow syntax and expression injection static check via actionlint.'
+          : scannerName === 'SEMGREP'
+            ? 'Opengrep single-file and intra-file SAST rules (JS/TS, YAML, GitHub Actions pipeline).'
+            : 'SARIF 2.1.0 normalised scanner results.',
     unsupportedNote:
-      scannerName === 'SEMGREP'
-        ? 'Semgrep CE does not perform cross-file taint analysis and has no Dart/Flutter parser.'
-        : null,
+      scannerName === 'ZIZMOR'
+        ? 'Offline workflow audit skips online GitHub API action-version metadata lookups (--offline).'
+        : scannerName === 'SEMGREP'
+          ? 'Opengrep/Semgrep CE does not perform cross-file taint analysis and has no Dart/Flutter parser.'
+          : null,
   };
 }
 
@@ -355,6 +454,11 @@ export function parseTrivyJson(
         const lineStart = typeof cause.StartLine === 'number' ? cause.StartLine : null;
         const lineEnd = typeof cause.EndLine === 'number' ? cause.EndLine : lineStart;
 
+        const misCategory: FindingCategory =
+          resultType.toLowerCase() === 'dockerfile' || /(^|\/)dockerfile(\.|$)/i.test(target)
+            ? 'PIPELINE'
+            : 'CONTAINER_IAC';
+
         findings.push({
           fingerprint: computeFindingFingerprint({
             repositoryKey,
@@ -364,7 +468,7 @@ export function parseTrivyJson(
             lineStart,
           }),
           scannerName: 'TRIVY',
-          category: 'CONTAINER_IAC',
+          category: misCategory,
           isSecurityFinding: true,
           ruleId,
           title: `${ruleId}: ${redactText(String(mis.Title ?? 'Configuration issue'))}`,
@@ -632,5 +736,75 @@ export function parseDartPubOutdatedJson(
     coverageNote: 'Dart/Flutter dependency freshness check via `dart pub outdated --json`.',
     unsupportedNote:
       'GAP: Freshness check alone is not a CVE database; pair with Trivy scanning `pubspec.lock` for known CVEs.',
+  };
+}
+
+/**
+ * Parses `actionlint -format '{{json .}}'` JSON output and maps workflow syntax/expression issues to `PIPELINE`.
+ */
+export function parseActionlintJson(
+  payload: unknown,
+  repositoryKey: string,
+  scannerVersion = '1.7.12',
+  workspacePrefix?: string,
+): NormalizedReportOutput {
+  if (!Array.isArray(payload)) {
+    throw new ReportValidationError('Actionlint JSON report must be an array.');
+  }
+
+  const findings: NormalizedFindingInput[] = payload
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => {
+      const kind = String(item.kind ?? 'workflow-lint');
+      const ruleId = `actionlint/${kind}`;
+      const rawFile = stripWorkspacePrefix(
+        typeof item.filepath === 'string' ? item.filepath : '',
+        workspacePrefix,
+      );
+      const filePath = normalizeRepoPath(rawFile);
+      const lineStart = typeof item.line === 'number' ? item.line : null;
+      const msg = redactText(String(item.message ?? 'GitHub Actions workflow issue'));
+      const isInjection = kind === 'expression' && msg.toLowerCase().includes('untrusted');
+
+      return {
+        fingerprint: computeFindingFingerprint({
+          repositoryKey,
+          scannerName: 'ACTIONLINT',
+          ruleId,
+          filePath,
+          lineStart,
+        }),
+        scannerName: 'ACTIONLINT',
+        category: 'PIPELINE',
+        isSecurityFinding: true,
+        ruleId,
+        title: `${ruleId}: ${msg.slice(0, 120)}`,
+        description: msg,
+        remediationGuidance: resolvePipelineRemediation(ruleId),
+        severity: isInjection ? 'HIGH' : kind === 'expression' ? 'MEDIUM' : 'LOW',
+        confidence: 'HIGH',
+        filePath: filePath || null,
+        lineStart,
+        lineEnd: lineStart,
+        fixAvailable: false,
+        references: ['https://github.com/rhysd/actionlint'],
+        rawEvidenceRedacted: redactUnknown({
+          kind,
+          filepath: filePath,
+          line: lineStart,
+          column: item.column ?? null,
+          snippet: item.snippet ?? null,
+        }) as Record<string, unknown>,
+      };
+    });
+
+  return {
+    scannerName: 'ACTIONLINT',
+    scannerVersion,
+    rulesetVersion: 'actionlint-default',
+    scanScope: 'cicd-pipeline-workflows',
+    findings,
+    coverageNote: 'GitHub Actions workflow syntax, runner label, and script injection static check via actionlint.',
+    unsupportedNote: 'Actionlint checks workflow files under .github/workflows and does not inspect Dockerfile or IaC manifests.',
   };
 }

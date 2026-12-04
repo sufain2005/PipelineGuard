@@ -1,6 +1,6 @@
 import { cookies, headers } from 'next/headers';
 import { prisma, type Organisation, type Role } from '@pipelineguard/db';
-import { hasPermission, resolveEffectiveRole, type Permission } from '@pipelineguard/shared';
+import { hasPermission, logSafe, resolveEffectiveRole, type Permission } from '@pipelineguard/shared';
 import { auth } from './auth';
 
 export class AuthzError extends Error {
@@ -106,6 +106,13 @@ export async function requireOrgPermission(
       },
     });
     if (!project) {
+      if (!hasPermission(activeMembership.role, permission)) {
+        throw new AuthzError(
+          403,
+          'PERMISSION_DENIED',
+          `Role ${activeMembership.role} lacks permission "${permission}".`,
+        );
+      }
       throw new AuthzError(
         404,
         'PROJECT_NOT_FOUND',
@@ -152,9 +159,19 @@ export async function requireOrgPermission(
   };
 }
 
-export function authErrorResponse(err: unknown) {
+export function authErrorResponse(err: unknown, requestId?: string) {
   if (err instanceof AuthzError) {
-    return Response.json({ error: err.message, code: err.code }, { status: err.status });
+    return Response.json(
+      { error: err.message, code: err.code, ...(requestId ? { requestId } : {}) },
+      { status: err.status },
+    );
   }
-  return Response.json({ error: 'Internal server error' }, { status: 500 });
+  logSafe('error', 'Unhandled API error', {
+    requestId: requestId ?? 'unknown',
+    error: err instanceof Error ? err.message : 'Unexpected server error',
+  });
+  return Response.json(
+    { error: 'Internal server error', ...(requestId ? { requestId } : {}) },
+    { status: 500 },
+  );
 }

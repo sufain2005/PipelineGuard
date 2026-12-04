@@ -7,14 +7,15 @@ import {
   Activity,
   FileCheck2,
   FolderGit2,
-  GitPullRequest,
   History,
   LayoutDashboard,
   Menu,
   PlugZap,
   ScanSearch,
+  Settings,
   ShieldAlert,
   ShieldCheck,
+  ShieldOff,
   X,
 } from 'lucide-react';
 import { authClient } from '@/lib/auth-client';
@@ -22,13 +23,14 @@ import type { PageContext } from '@/lib/page-context';
 
 const NAV_ITEMS = [
   { href: '/', label: 'Overview', icon: LayoutDashboard },
-  { href: '/projects', label: 'Projects & Repos', icon: FolderGit2 },
-  { href: '/changes', label: 'PRs & Commits', icon: GitPullRequest },
+  { href: '/repositories', label: 'Repositories', icon: FolderGit2 },
   { href: '/scans', label: 'Scan Runs', icon: ScanSearch },
   { href: '/findings', label: 'Findings', icon: ShieldAlert },
-  { href: '/policies', label: 'Policies & Exceptions', icon: ShieldCheck },
+  { href: '/exceptions', label: 'Exceptions', icon: ShieldOff },
+  { href: '/policies', label: 'Policies', icon: ShieldCheck },
   { href: '/releases', label: 'Releases', icon: FileCheck2 },
   { href: '/integrations', label: 'Integrations', icon: PlugZap },
+  { href: '/settings', label: 'Settings', icon: Settings },
   { href: '/health', label: 'Health', icon: Activity },
   { href: '/audit', label: 'Audit History', icon: History },
 ] as const;

@@ -1,0 +1,43 @@
+# Isolated Non-Root Scanner Container Image (Gitleaks + Opengrep + Trivy + Zizmor + Actionlint)
+# Used by apps/worker when PIPELINEGUARD_SCANNER_MODE=docker.
+# Runs with --network=none, --read-only, --cap-drop=ALL, zero DB/App secrets.
+FROM debian:bookworm-slim
+
+ARG GITLEAKS_VERSION=8.30.1
+ARG TRIVY_VERSION=0.77.0
+ARG OPENGREP_VERSION=2.1.0
+ARG ZIZMOR_VERSION=1.33.1
+ARG ACTIONLINT_VERSION=1.7.12
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl git unzip \
+  && rm -rf /var/lib/apt/lists/*
+
+# Install Gitleaks (MIT)
+RUN curl -sSLf "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz \
+  && tar -xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks \
+  && rm /tmp/gitleaks.tar.gz
+
+# Install Trivy (Apache 2.0)
+RUN curl -sSLf "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" -o /tmp/trivy.tar.gz \
+  && tar -xzf /tmp/trivy.tar.gz -C /usr/local/bin trivy \
+  && rm /tmp/trivy.tar.gz
+
+# Install Opengrep (LGPL-2.1)
+RUN curl -sSLf "https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/opengrep_manylinux_x86.tar.gz" -o /tmp/opengrep.tar.gz \
+  && tar -xzf /tmp/opengrep.tar.gz -C /usr/local/bin \
+  && rm /tmp/opengrep.tar.gz
+
+# Install Zizmor (MIT)
+RUN curl -sSLf "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/zizmor-x86_64-unknown-linux-gnu.tar.gz" -o /tmp/zizmor.tar.gz \
+  && tar -xzf /tmp/zizmor.tar.gz -C /usr/local/bin zizmor \
+  && rm /tmp/zizmor.tar.gz
+
+# Install Actionlint (MIT)
+RUN curl -sSLf "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" -o /tmp/actionlint.tar.gz \
+  && tar -xzf /tmp/actionlint.tar.gz -C /usr/local/bin actionlint \
+  && rm /tmp/actionlint.tar.gz
+
+RUN useradd -m -u 10001 scanner
+USER 10001:10001
+WORKDIR /workspace
